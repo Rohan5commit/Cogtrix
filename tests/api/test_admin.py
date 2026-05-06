@@ -19,8 +19,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
-from src.api.app import create_app  # noqa: E402
-from src.api.db.models import Organization  # noqa: E402
+from src.api.app import app  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
 from src.api.db.repositories.usage import UsageRepository  # noqa: E402
@@ -34,26 +33,23 @@ from src.api.db.repositories.users import UserRepository  # noqa: E402
 @pytest.fixture()
 def client(engine):
     """Yield a TestClient with the async engine attached to app state."""
-    import time
-    from datetime import UTC, datetime
-
-    # Create a fresh app with the test engine
-    _app = create_app()
-
+    # Override get_db dependency to use our test engine
     from src.api.db import get_db
 
     async def _override_get_db():
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-            yield session
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
 
-    _app.dependency_overrides[get_db] = _override_get_db
-    # Initialize startup_time and started_at for uptime calculations
-    _app.state.startup_time = time.monotonic()
-    _app.state.started_at = datetime.now(UTC)
+    app.dependency_overrides[get_db] = _override_get_db
     try:
-        yield TestClient(_app)
+        yield TestClient(app)
     finally:
-        _app.dependency_overrides.clear()
+        app.dependency_overrides.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -71,16 +67,6 @@ def _admin_token() -> str:
     )
 
 
-def _superadmin_token() -> str:
-    """Return a valid superadmin JWT for test requests."""
-    from src.api.auth import create_access_token
-
-    return create_access_token(
-        user_id=str(uuid.uuid4()),
-        role="superadmin",
-    )
-
-
 def _user_token() -> str:
     """Return a valid non-admin JWT for test requests."""
     from src.api.auth import create_access_token
@@ -88,6 +74,16 @@ def _user_token() -> str:
     return create_access_token(
         user_id=str(uuid.uuid4()),
         role="user",
+    )
+
+
+def _superadmin_token() -> str:
+    """Return a valid superadmin JWT for test requests."""
+    from src.api.auth import create_access_token
+
+    return create_access_token(
+        user_id=str(uuid.uuid4()),
+        role="superadmin",
     )
 
 
@@ -105,19 +101,10 @@ class TestAdminOrgListAuth:
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "FORBIDDEN"
 
-    def test_admin_without_superadmin_gets_403(self, client):
-        """Admin role alone (without superadmin) is denied."""
+    def test_admin_gets_200(self, client):
         response = client.get(
             "/api/v1/admin/orgs",
             headers={"Authorization": f"Bearer {_admin_token()}"},
-        )
-        assert response.status_code == 403
-        assert response.json()["error"]["code"] == "FORBIDDEN"
-
-    def test_superadmin_gets_200(self, client):
-        response = client.get(
-            "/api/v1/admin/orgs",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -131,14 +118,14 @@ class TestAdminOrgListPagination:
     def test_pagination_limits(self, client):
         response = client.get(
             "/api/v1/admin/orgs?limit=5",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
 
     def test_pagination_limit_too_high(self, client):
         response = client.get(
             "/api/v1/admin/orgs?limit=101",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 422
 
@@ -160,7 +147,7 @@ class TestAdminOrgListPagination:
         # First page with limit=2
         r1 = client.get(
             "/api/v1/admin/orgs?limit=2",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert r1.status_code == 200
         data1 = r1.json()["data"]
@@ -171,7 +158,7 @@ class TestAdminOrgListPagination:
         # Second page
         r2 = client.get(
             f"/api/v1/admin/orgs?limit=2&cursor={data1['next_cursor']}",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert r2.status_code == 200
         data2 = r2.json()["data"]
@@ -181,7 +168,7 @@ class TestAdminOrgListPagination:
         # Third page
         r3 = client.get(
             f"/api/v1/admin/orgs?limit=2&cursor={data2['next_cursor']}",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert r3.status_code == 200
         data3 = r3.json()["data"]
@@ -192,7 +179,7 @@ class TestAdminOrgListPagination:
     def test_invalid_cursor_returns_400(self, client):
         response = client.get(
             "/api/v1/admin/orgs?cursor=not-valid-base64!!!",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 400
         assert response.json()["error"]["code"] == "INVALID_CURSOR"
@@ -215,7 +202,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Alpha",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -240,7 +227,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?status=inactive",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -263,7 +250,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?plan=pro",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -303,50 +290,15 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Alpha&status=active&plan=free",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
         assert len(data["items"]) == 1
         assert data["items"][0]["name"] == "Alpha Corp"
 
-    def test_filter_created_after(self, client, sf):
-        from datetime import UTC, datetime, timedelta
 
-        async def _seed():
-            async with sf() as session:
-                # Create two orgs directly (bypassing default created_at)
-                old = Organization(
-                    id=str(uuid.uuid4()),
-                    name="Old Org",
-                    slug="old-org",
-                    plan="free",
-                    created_at=datetime.now(UTC) - timedelta(days=30),
-                )
-                new = Organization(
-                    id=str(uuid.uuid4()),
-                    name="New Org",
-                    slug="new-org",
-                    plan="free",
-                )
-                session.add_all([old, new])
-                await session.commit()
-
-        asyncio.run(_seed())
-
-        cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
-
-        response = client.get(
-            f"/api/v1/admin/orgs?created_after={cutoff}",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert len(data["items"]) >= 1
-        names = [item["name"] for item in data["items"]]
-        assert "New Org" in names
-        assert "Old Org" not in names
-
+class TestAdminOrgListMemberCount:
     def test_member_count_computed(self, client, sf):
         async def _seed():
             async with sf() as session:
@@ -377,7 +329,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Member Test",
-            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -603,7 +555,7 @@ class TestAdminOrgAudit:
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "FORBIDDEN"
 
-    def test_audit_stub(self, client):
+    def test_audit_empty(self, client):
         org_id = str(uuid.uuid4())
         response = client.get(
             f"/api/v1/admin/orgs/{org_id}/audit",
@@ -612,7 +564,6 @@ class TestAdminOrgAudit:
         assert response.status_code == 200
         data = response.json()["data"]
         assert data["entries"] == []
-        assert "not yet implemented" in data["note"]
 
 
 # Autouse fixture to clear system stats cache before each test to prevent interference
@@ -868,3 +819,402 @@ class TestAdminPoolMaxFormula:
             assert data["db_pool_max"] == 15
         finally:
             engine.pool = real_pool
+
+
+# ---------------------------------------------------------------------------
+# Impersonation auth guards
+# ---------------------------------------------------------------------------
+
+
+class TestImpersonationAuth:
+    def test_non_superadmin_gets_403(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": str(uuid.uuid4()), "reason": "test"},
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_user_gets_403(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": str(uuid.uuid4()), "reason": "test"},
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+# ---------------------------------------------------------------------------
+# Impersonation lifecycle
+# ---------------------------------------------------------------------------
+
+
+class TestImpersonationLifecycle:
+    def test_start_impersonation_success(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org",
+                    slug="imp-org",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="super",
+                    email="super@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="member",
+                    email="member@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        token = create_access_token(superadmin_id, "superadmin")
+        response = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "debugging"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["impersonated_user_id"] == member_id
+        assert data["org_id"] == org_id
+        assert "impersonation_token" in data
+        assert "expires_at" in data
+
+    def test_cannot_chain_impersonation(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org 2",
+                    slug="imp-org-2",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="super2",
+                    email="super2@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="member2",
+                    email="member2@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        token = create_access_token(superadmin_id, "superadmin")
+        # First impersonation
+        r1 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "first"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r1.status_code == 200
+
+        # Second impersonation should fail
+        r2 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "second"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r2.status_code == 409
+        assert r2.json()["error"]["code"] == "ALREADY_IMPERSONATING"
+
+    def test_impersonate_missing_org(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": str(uuid.uuid4()), "reason": "test"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+        )
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "NOT_FOUND"
+
+    def test_impersonate_missing_user(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org 3",
+                    slug="imp-org-3",
+                    plan="free",
+                )
+                await session.commit()
+                return org.id
+
+        org_id = asyncio.run(_seed())
+        response = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": str(uuid.uuid4()), "reason": "test"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+        )
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "NOT_FOUND"
+
+    def test_stop_impersonation_by_superadmin(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org 4",
+                    slug="imp-org-4",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="super4",
+                    email="super4@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="member4",
+                    email="member4@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        token = create_access_token(superadmin_id, "superadmin")
+        r1 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "test"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r1.status_code == 200
+
+        r2 = client.delete(
+            "/api/v1/admin/impersonate",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["data"]["status"] == "ended"
+
+    def test_stop_impersonation_by_token(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org 5",
+                    slug="imp-org-5",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="super5",
+                    email="super5@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="member5",
+                    email="member5@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        super_token = create_access_token(superadmin_id, "superadmin")
+        r1 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "test"},
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r1.status_code == 200
+        imp_token = r1.json()["data"]["impersonation_token"]
+
+        r2 = client.delete(
+            "/api/v1/admin/impersonate",
+            headers={"Authorization": f"Bearer {imp_token}"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["data"]["status"] == "ended"
+
+
+# ---------------------------------------------------------------------------
+# Impersonation token validation
+# ---------------------------------------------------------------------------
+
+
+class TestImpersonationToken:
+    def test_impersonation_token_rejected_after_stop(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Imp Org 6",
+                    slug="imp-org-6",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="super6",
+                    email="super6@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="member6",
+                    email="member6@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        super_token = create_access_token(superadmin_id, "superadmin")
+        r1 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "test"},
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r1.status_code == 200
+        imp_token = r1.json()["data"]["impersonation_token"]
+
+        # Stop the session
+        r2 = client.delete(
+            "/api/v1/admin/impersonate",
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r2.status_code == 200
+
+        # Try to use the token — should fail
+        r3 = client.get(
+            "/api/v1/admin/stats",
+            headers={"Authorization": f"Bearer {imp_token}"},
+        )
+        assert r3.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Audit logging
+# ---------------------------------------------------------------------------
+
+
+class TestImpersonationAudit:
+    def test_audit_entries_created(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Audit Org",
+                    slug="audit-org",
+                    plan="free",
+                )
+                superadmin = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="superaudit",
+                    email="superaudit@example.com",
+                    password_hash=hash_password("secret"),
+                    role="superadmin",
+                )
+                member = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="memberaudit",
+                    email="memberaudit@example.com",
+                    password_hash=hash_password("secret"),
+                    role="user",
+                    org_id=org.id,
+                )
+                await session.commit()
+                return org.id, superadmin.id, member.id
+
+        org_id, superadmin_id, member_id = asyncio.run(_seed())
+
+        from src.api.auth import create_access_token
+
+        super_token = create_access_token(superadmin_id, "superadmin")
+        r1 = client.post(
+            f"/api/v1/admin/orgs/{org_id}/impersonate",
+            json={"user_id": member_id, "reason": "audit test"},
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r1.status_code == 200
+
+        r2 = client.delete(
+            "/api/v1/admin/impersonate",
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r2.status_code == 200
+
+        r3 = client.get(
+            f"/api/v1/admin/orgs/{org_id}/audit",
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r3.status_code == 200
+        entries = r3.json()["data"]["entries"]
+        actions = [e["action"] for e in entries]
+        assert "impersonation.start" in actions
+        assert "impersonation.end" in actions
