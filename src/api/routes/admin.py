@@ -10,24 +10,38 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, require_admin, require_superadmin
+from src.api.auth import (
+    TokenData,
+    create_impersonation_token,
+    get_current_user,
+    require_admin,
+    require_superadmin,
+)
 from src.api.db import get_db
-from src.api.db.models import UsageRecord
+from src.api.db.models import AuditLogEntry, ImpersonationSession, UsageRecord
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.sessions import SessionRepository
 from src.api.db.repositories.usage import UsageRepository
 from src.api.db.repositories.users import UserRepository
 from src.api.schemas.common import APIResponse, CursorPage
-from src.api.schemas.organization import AdminStats, OrgAuditLog, OrgSummary, OrgUsage
+from src.api.schemas.organization import (
+    AdminStats,
+    ImpersonateRequest,
+    ImpersonateResponse,
+    OrgAuditLog,
+    OrgSummary,
+    OrgUsage,
+)
 from src.api.schemas.system import SystemStats
 
 log = logging.getLogger("cogtrix.api.admin")
@@ -399,8 +413,8 @@ async def start_impersonation(
     # Audit log: impersonation started.
     await _log_audit_action(
         db,
-        actor_id=target_user.id,
-        impersonated_by=current_user.user_id,
+        actor_id=current_user.user_id,
+        impersonated_by=None,
         action="impersonation.start",
         resource_type="impersonation_session",
         resource_id=imp_session.id,
@@ -413,6 +427,7 @@ async def start_impersonation(
         impersonated_role=target_user.role,
         superadmin_id=current_user.user_id,
         session_id=imp_session.id,
+        duration_minutes=body.duration_minutes,
     )
 
     return APIResponse(
@@ -482,10 +497,16 @@ async def stop_impersonation(
     await db.flush()
 
     # Audit log: impersonation ended.
+    if imp_session_id is not None:
+        actor_id = current_user.user_id
+        impersonated_by = imp_session.superadmin_id
+    else:
+        actor_id = current_user.user_id
+        impersonated_by = None
     await _log_audit_action(
         db,
-        actor_id=imp_session.impersonated_user_id,
-        impersonated_by=imp_session.superadmin_id,
+        actor_id=actor_id,
+        impersonated_by=impersonated_by,
         action="impersonation.end",
         resource_type="impersonation_session",
         resource_id=imp_session.id,

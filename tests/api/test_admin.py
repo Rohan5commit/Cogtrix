@@ -902,6 +902,21 @@ class TestImpersonationLifecycle:
         assert "impersonation_token" in data
         assert "expires_at" in data
 
+        # Verify the returned token is a valid JWT that decodes correctly.
+        import jwt as _jwt
+
+        from src.api.auth import _get_jwt_secret
+
+        decoded = _jwt.decode(
+            data["impersonation_token"],
+            _get_jwt_secret(),
+            algorithms=["HS256"],
+        )
+        assert decoded["sub"] == member_id
+        assert decoded["role"] == "user"
+        assert decoded["impersonated_by"] == superadmin_id
+        assert "impersonation_session_id" in decoded
+
     def test_cannot_chain_impersonation(self, client, sf):
         from src.api.auth import hash_password
 
@@ -1218,3 +1233,11 @@ class TestImpersonationAudit:
         actions = [e["action"] for e in entries]
         assert "impersonation.start" in actions
         assert "impersonation.end" in actions
+
+        start_entry = next(e for e in entries if e["action"] == "impersonation.start")
+        assert start_entry["actor_id"] == superadmin_id
+        assert start_entry["impersonated_by"] is None
+
+        end_entry = next(e for e in entries if e["action"] == "impersonation.end")
+        assert end_entry["actor_id"] == superadmin_id
+        assert end_entry["impersonated_by"] is None
