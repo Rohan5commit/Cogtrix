@@ -276,20 +276,237 @@ async def get_org_usage(
 
 
 # ---------------------------------------------------------------------------
-# Org-level audit log
+# Audit helpers
+# ---------------------------------------------------------------------------
+
+
+async def _log_audit_action(
+    db: AsyncSession,
+    *,
+    actor_id: str,
+    action: str,
+    resource_type: str,
+    resource_id: str | None = None,
+    org_id: str | None = None,
+    impersonated_by: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> AuditLogEntry:
+    """Insert an immutable audit log entry and return it."""
+    entry = AuditLogEntry(
+        actor_id=actor_id,
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        org_id=org_id,
+        impersonated_by=impersonated_by,
+        details=json.dumps(details) if details is not None else None,
+    )
+    db.add(entry)
+    await db.flush()
+    await db.refresh(entry)
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# Impersonation
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/orgs/{org_id}/impersonate",
+    summary="Start superadmin impersonation session",
+    description=(
+        "Allows a superadmin to impersonate an organization member for debugging "
+        "and support. Returns an impersonation JWT with a 30-minute default expiry. "
+        "Cannot be chained."
+    ),
+    response_model=APIResponse[ImpersonateResponse],
+    responses={
+        200: {"description": "Impersonation session created."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Superadmin required (FORBIDDEN)."},
+        404: {"description": "Organization or user not found."},
+        409: {"description": "Already impersonating or target user invalid."},
+    },
+)
+async def start_impersonation(
+    org_id: str,
+    body: ImpersonateRequest,
+    current_user: TokenData = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> APIResponse[ImpersonateResponse]:
+    """Start an impersonation session. Superadmin only.
+
+    Auth: superadmin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, NOT_FOUND,
+                  ALREADY_IMPERSONATING.
+    """
+    # Prevent chaining: reject if superadmin already has an active session.
+    active_result = await db.execute(
+        select(ImpersonationSession).where(
+            ImpersonationSession.superadmin_id == current_user.user_id,
+            ImpersonationSession.ended_at.is_(None),
+        )
+    )
+    if active_result.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "ALREADY_IMPERSONATING",
+                "message": "An active impersonation session already exists.",
+            },
+        )
+
+    # Verify organization exists.
+    org_repo = OrganizationRepository(db)
+    org = await org_repo.get_by_id(org_id)
+    if org is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "NOT_FOUND",
+                "message": "The requested organization does not exist.",
+            },
+        )
+
+    # Verify target user exists and belongs to the org.
+    user_repo = UserRepository(db)
+    target_user = await user_repo.get_by_id_and_org(body.user_id, org_id)
+    if target_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "NOT_FOUND",
+                "message": "The requested user does not exist in this organization.",
+            },
+        )
+
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(minutes=body.duration_minutes)
+
+    imp_session = ImpersonationSession(
+        superadmin_id=current_user.user_id,
+        impersonated_user_id=target_user.id,
+        org_id=org_id,
+        reason=body.reason,
+        started_at=now,
+        expires_at=expires_at,
+    )
+    db.add(imp_session)
+    await db.flush()
+    await db.refresh(imp_session)
+
+    # Audit log: impersonation started.
+    await _log_audit_action(
+        db,
+        actor_id=target_user.id,
+        impersonated_by=current_user.user_id,
+        action="impersonation.start",
+        resource_type="impersonation_session",
+        resource_id=imp_session.id,
+        org_id=org_id,
+        details={"reason": body.reason, "duration_minutes": body.duration_minutes},
+    )
+
+    token = create_impersonation_token(
+        impersonated_user_id=target_user.id,
+        impersonated_role=target_user.role,
+        superadmin_id=current_user.user_id,
+        session_id=imp_session.id,
+    )
+
+    return APIResponse(
+        data=ImpersonateResponse(
+            impersonation_token=token,
+            expires_at=expires_at,
+            impersonated_user_id=target_user.id,
+            org_id=org_id,
+        )
+    )
+
+
+@router.delete(
+    "/impersonate",
+    summary="Stop active impersonation session",
+    description=(
+        "Ends the current user's active impersonation session. "
+        "Callable by the superadmin who started it or while carrying the "
+        "impersonation token."
+    ),
+    response_model=APIResponse[dict[str, str]],
+    responses={
+        200: {"description": "Impersonation session ended."},
+        401: {"description": "Not authenticated."},
+        404: {"description": "No active impersonation session found."},
+    },
+)
+async def stop_impersonation(
+    current_user: TokenData = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> APIResponse[dict[str, str]]:
+    """Stop the active impersonation session.
+
+    If the caller is carrying an impersonation token, the session matching
+    ``impersonation_session_id`` in the JWT is ended.  Otherwise, any active
+    session started by the caller (as superadmin) is ended.
+
+    Auth: any authenticated user (admin or impersonation token).
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, SESSION_NOT_FOUND.
+    """
+    imp_session_id: str | None = current_user.raw_claims.get("impersonation_session_id")
+
+    if imp_session_id is not None:
+        result = await db.execute(
+            select(ImpersonationSession).where(ImpersonationSession.id == imp_session_id)
+        )
+        imp_session = result.scalar_one_or_none()
+    else:
+        result = await db.execute(
+            select(ImpersonationSession).where(
+                ImpersonationSession.superadmin_id == current_user.user_id,
+                ImpersonationSession.ended_at.is_(None),
+            )
+        )
+        imp_session = result.scalar_one_or_none()
+
+    if imp_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "No active impersonation session found.",
+            },
+        )
+
+    imp_session.ended_at = datetime.now(UTC)
+    await db.flush()
+
+    # Audit log: impersonation ended.
+    await _log_audit_action(
+        db,
+        actor_id=imp_session.impersonated_user_id,
+        impersonated_by=imp_session.superadmin_id,
+        action="impersonation.end",
+        resource_type="impersonation_session",
+        resource_id=imp_session.id,
+        org_id=imp_session.org_id,
+    )
+
+    return APIResponse(data={"status": "ended"})
+
+
+# ---------------------------------------------------------------------------
+# Org-level audit log (DB-backed)
 # ---------------------------------------------------------------------------
 
 
 @router.get(
     "/orgs/{org_id}/audit",
     summary="Organization audit log",
-    description=(
-        "Return audit log entries for a single organization. "
-        "Stub — audit is file-based NDJSON, DB endpoint not yet implemented. Admin only."
-    ),
+    description=("Return DB-backed audit log entries for a single organization. Admin only."),
     response_model=APIResponse[OrgAuditLog],
     responses={
-        200: {"description": "Audit log returned (stub)."},
+        200: {"description": "Audit log returned."},
         401: {"description": "Not authenticated."},
         403: {"description": "Admin required (FORBIDDEN)."},
     },
@@ -297,20 +514,42 @@ async def get_org_usage(
 async def get_org_audit(
     org_id: str,
     current_user: TokenData = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ) -> APIResponse[OrgAuditLog]:
     """Return audit log entries for an organization. Admin only.
-
-    # TODO(phase-2.6.4): wire to audit.py reader when DB audit table is added.
 
     Auth: admin bearer token required.
     Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
     """
-    return APIResponse(
-        data=OrgAuditLog(
-            entries=[],
-            note="audit log backed by file; DB endpoint not yet implemented",
-        )
+    result = await db.execute(
+        select(AuditLogEntry)
+        .where(AuditLogEntry.org_id == org_id)
+        .order_by(AuditLogEntry.created_at.desc())
     )
+    rows = result.scalars().all()
+
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        detail: dict[str, Any] | None = None
+        if row.details is not None:
+            try:
+                detail = json.loads(row.details)
+            except Exception:
+                detail = {"raw": row.details}
+        entries.append(
+            {
+                "id": row.id,
+                "actor_id": row.actor_id,
+                "impersonated_by": row.impersonated_by,
+                "action": row.action,
+                "resource_type": row.resource_type,
+                "resource_id": row.resource_id,
+                "details": detail,
+                "created_at": row.created_at.isoformat(),
+            }
+        )
+
+    return APIResponse(data=OrgAuditLog(entries=entries, note=""))
 
 
 # ---------------------------------------------------------------------------

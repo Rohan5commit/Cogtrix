@@ -111,6 +111,7 @@ def _get_jwt_secret() -> str:
     global _JWT_SECRET
     if _JWT_SECRET is None:
         configure_jwt_secret(os.environ.get("COGTRIX_JWT_SECRET", ""))
+    assert _JWT_SECRET is not None
     return _JWT_SECRET
 
 
@@ -144,6 +145,11 @@ class TokenData:
         """True when the user holds the 'superadmin' role."""
         return self.role == "superadmin"
 
+    @property
+    def is_impersonating(self) -> bool:
+        """True when the request is carrying an impersonation token."""
+        return bool(self.raw_claims.get("impersonated_by"))
+
 
 # ---------------------------------------------------------------------------
 # JWT helpers (used by auth routes)
@@ -158,6 +164,33 @@ def create_access_token(user_id: str, role: str) -> str:
         "role": role,
         "iat": now,
         "exp": now + timedelta(seconds=_ACCESS_TOKEN_EXPIRE_SECONDS),
+    }
+    return jwt.encode(claims, _get_jwt_secret(), algorithm=_ALGORITHM)
+
+
+_IMPERSONATION_TOKEN_EXPIRE_SECONDS = 1800  # 30 minutes
+
+
+def create_impersonation_token(
+    impersonated_user_id: str,
+    impersonated_role: str,
+    superadmin_id: str,
+    session_id: str,
+) -> str:
+    """Mint an impersonation JWT with a 30-minute expiry.
+
+    The token encodes the impersonated user as ``sub`` and includes
+    ``impersonated_by`` / ``impersonation_session_id`` claims so the
+    auth layer can validate the active session on every request.
+    """
+    now = datetime.now(UTC)
+    claims = {
+        "sub": impersonated_user_id,
+        "role": impersonated_role,
+        "impersonated_by": superadmin_id,
+        "impersonation_session_id": session_id,
+        "iat": now,
+        "exp": now + timedelta(seconds=_IMPERSONATION_TOKEN_EXPIRE_SECONDS),
     }
     return jwt.encode(claims, _get_jwt_secret(), algorithm=_ALGORITHM)
 
@@ -278,6 +311,39 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
         )
+
+    # Handle impersonation tokens
+    impersonation_session_id: str | None = claims.get("impersonation_session_id")
+    if impersonation_session_id is not None:
+        from sqlalchemy import select
+
+        from src.api.db.models import ImpersonationSession
+
+        result = await db.execute(
+            select(ImpersonationSession).where(ImpersonationSession.id == impersonation_session_id)
+        )
+        imp_session = result.scalar_one_or_none()
+        now = datetime.now(UTC)
+        if imp_session is None or (imp_session.ended_at is not None):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "UNAUTHORIZED",
+                    "message": "Impersonation session has ended or does not exist.",
+                },
+            )
+        expires_at = imp_session.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at < now:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "TOKEN_EXPIRED",
+                    "message": "Impersonation session has expired; re-authenticate.",
+                },
+            )
+
     current = TokenData(user_id=user_id, role=role, raw_claims=claims)
     await _reject_inactive_user(current.user_id, db)
     return current
