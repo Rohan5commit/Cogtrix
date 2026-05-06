@@ -111,7 +111,8 @@ def _get_jwt_secret() -> str:
     global _JWT_SECRET
     if _JWT_SECRET is None:
         configure_jwt_secret(os.environ.get("COGTRIX_JWT_SECRET", ""))
-    assert _JWT_SECRET is not None
+    if _JWT_SECRET is None:
+        raise RuntimeError("JWT secret not configured")
     return _JWT_SECRET
 
 
@@ -168,16 +169,14 @@ def create_access_token(user_id: str, role: str) -> str:
     return jwt.encode(claims, _get_jwt_secret(), algorithm=_ALGORITHM)
 
 
-_IMPERSONATION_TOKEN_EXPIRE_SECONDS = 1800  # 30 minutes
-
-
 def create_impersonation_token(
     impersonated_user_id: str,
     impersonated_role: str,
     superadmin_id: str,
     session_id: str,
+    duration_minutes: int = 30,
 ) -> str:
-    """Mint an impersonation JWT with a 30-minute expiry.
+    """Mint an impersonation JWT.
 
     The token encodes the impersonated user as ``sub`` and includes
     ``impersonated_by`` / ``impersonation_session_id`` claims so the
@@ -190,7 +189,7 @@ def create_impersonation_token(
         "impersonated_by": superadmin_id,
         "impersonation_session_id": session_id,
         "iat": now,
-        "exp": now + timedelta(seconds=_IMPERSONATION_TOKEN_EXPIRE_SECONDS),
+        "exp": now + timedelta(minutes=duration_minutes),
     }
     return jwt.encode(claims, _get_jwt_secret(), algorithm=_ALGORITHM)
 
