@@ -421,6 +421,7 @@ async def start_impersonation(
         org_id=org_id,
         details={"reason": body.reason, "duration_minutes": body.duration_minutes},
     )
+    await db.commit()
 
     token = create_impersonation_token(
         impersonated_user_id=target_user.id,
@@ -512,6 +513,7 @@ async def stop_impersonation(
         resource_id=imp_session.id,
         org_id=imp_session.org_id,
     )
+    await db.commit()
 
     return APIResponse(data={"status": "ended"})
 
@@ -570,7 +572,9 @@ async def get_org_audit(
             }
         )
 
-    return APIResponse(data=OrgAuditLog(entries=entries, note=""))
+    return APIResponse(
+        data=OrgAuditLog(entries=entries, note="Audit log query not yet implemented")
+    )
 
 
 # ---------------------------------------------------------------------------
