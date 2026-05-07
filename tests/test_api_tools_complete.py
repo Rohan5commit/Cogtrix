@@ -602,3 +602,59 @@ class TestPatchSessionTools:
         assert r.status_code == 200
         items = {i["name"]: i for i in r.json()["data"]}
         assert items["write_file"]["status"] == "disabled"
+
+
+# ---------------------------------------------------------------------------
+# Concurrency — SessionState.approvals lock protection
+# ---------------------------------------------------------------------------
+
+
+def test_session_state_approvals_lock_protected_direct_set_broken():
+    """Regression test for issue #1206: SessionState.approvals race.
+
+    Direct set mutations bypass the lock and can corrupt the set under concurrent access.
+    This test verifies that lock-protected methods produce consistent results.
+    """
+    import threading
+
+    from src.orchestration.session_state import SessionState
+
+    ss = SessionState()
+    errors: list[Exception] = []
+
+    def add_approvals(start: int, count: int):
+        """Thread: add approvals via lock-protected method."""
+        try:
+            for i in range(start, start + count):
+                ss.add_approval(f"tool_{i}")
+        except Exception as e:
+            errors.append(e)
+
+    def get_snapshot():
+        """Thread: read approvals snapshot."""
+        try:
+            for _ in range(100):
+                snap = ss.get_approvals_snapshot()
+                assert isinstance(snap, frozenset)
+        except Exception as e:
+            errors.append(e)
+
+    # Run multiple threads adding approvals
+    threads = []
+    for i in range(5):
+        threads.append(threading.Thread(target=add_approvals, args=(i * 100, 100)))
+    for _ in range(3):
+        threads.append(threading.Thread(target=get_snapshot))
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not errors, f"Concurrent access raised exceptions: {errors}"
+
+    # Verify final state
+    snap = ss.get_approvals_snapshot()
+    assert len(snap) == 500
+    for i in range(500):
+        assert f"tool_{i}" in snap
