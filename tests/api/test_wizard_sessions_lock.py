@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -97,5 +99,47 @@ async def test_wizard_sessions_dict_access_is_lock_protected() -> None:
         remaining = set(_wizard_sessions.keys())
         expected = set(started_ids[3:])
         assert remaining == expected, f"Remaining sessions mismatch: {remaining} != {expected}"
+    finally:
+        _config_mod._wizard_sessions = original_sessions
+
+
+@pytest.mark.asyncio
+async def test_wizard_save_no_deadlock_when_caller_holds_sessions_lock() -> None:
+    """_wizard_save must complete without deadlock when the caller already holds the sessions lock.
+
+    Regression for BUG-239: ``asyncio.Lock`` is not reentrant.  If ``_wizard_save()``
+    tried to acquire ``_get_wizard_sessions_lock()`` while ``advance_wizard()`` already
+    held it, the wizard completion path would hang forever.
+    """
+    import src.api.routes.config as _config_mod
+
+    wid = "test-wizard-deadlock"
+    fake_msg = MagicMock()
+    fake_msg.content = "```yaml\nproviders:\n  ollama:\n    model: qwen3.5:9b\n```"
+
+    original_sessions = _config_mod._wizard_sessions
+    _config_mod._wizard_sessions = {
+        wid: {
+            "created_mono": time.monotonic(),
+            "step": 1,
+            "messages": [fake_msg],
+            "bootstrap_info": {"provider": "ollama", "model": "qwen3.5:9b"},
+        }
+    }
+
+    try:
+        async with _get_wizard_sessions_lock():
+            with (
+                patch.object(_config_mod, "_wizard_validate_and_write"),
+                patch("src.config.load_config", return_value=MagicMock()),
+            ):
+                fake_request = MagicMock()
+                # If _wizard_save re-acquires the lock, this will hang.
+                await asyncio.wait_for(
+                    _config_mod._wizard_save(wid, _config_mod._wizard_sessions[wid], fake_request),
+                    timeout=2.0,
+                )
+        # Session must be cleaned up.
+        assert wid not in _config_mod._wizard_sessions
     finally:
         _config_mod._wizard_sessions = original_sessions
