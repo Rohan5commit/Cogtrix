@@ -309,7 +309,7 @@ def create_safe_tool_wrapper(
                     with _get_confirmation_lock():
                         if ss.is_denied(tool_name):
                             return "User denied execution"
-                        if tool_name in approvals:
+                        if tool_name in ss.get_approvals_snapshot():
                             pass
                         else:
                             need_prompt = True
@@ -352,10 +352,10 @@ def create_safe_tool_wrapper(
                         with _get_confirmation_lock():
                             if ss.is_denied(tool_name):
                                 return "User denied execution"
-                            if tool_name in approvals:
+                            if tool_name in ss.get_approvals_snapshot():
                                 pass
                             elif result == ConfirmationResult.APPROVED_SESSION:
-                                approvals.add(tool_name)
+                                ss.add_approval(tool_name)
                                 ui.show_message(
                                     f"✓ Approved '{tool_name}' for this session", "green"
                                 )
