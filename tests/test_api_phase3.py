@@ -17,6 +17,7 @@ import json
 import os
 import threading
 import uuid
+import warnings
 from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -37,7 +38,6 @@ from sqlalchemy.pool import StaticPool
 # Environment setup — must happen before any src.api imports
 # ---------------------------------------------------------------------------
 
-_TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
 # Force a module-specific DB file so concurrent pytest sessions don't share state.
 # os.environ.setdefault would be a NO-OP if another test module already set the key.
 os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_phase3.db"
@@ -745,5 +745,5 @@ def _cleanup_db_file():
         _db_path = "./test_api_phase3.db"
         if _os.path.exists(_db_path):
             _os.unlink(_db_path)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _exc:  # noqa: BLE001
+        warnings.warn(f"Cleanup fixture failed: {_exc}", RuntimeWarning, stacklevel=2)
