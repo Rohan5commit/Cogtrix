@@ -1447,7 +1447,13 @@ def _wizard_invoke_llm(llm: Any, messages: list[Any]) -> str:
 async def _wizard_save(
     wizard_id: str, ws: dict[str, Any], request: Request
 ) -> APIResponse[WizardStepOut]:
-    """Extract YAML from conversation, validate, write, and reload config."""
+    """Extract YAML from conversation, validate, write, and reload config.
+
+    .. note::
+        The caller must already hold ``_get_wizard_sessions_lock()`` when
+        calling this function.  Re-acquiring the lock here would deadlock
+        because ``asyncio.Lock`` is not reentrant (BUG-239).
+    """
     from src.setup_wizard import _extract_yaml, _has_yaml_block, _mask_secrets
 
     # Find the last AI message with YAML
@@ -1495,9 +1501,8 @@ async def _wizard_save(
     except Exception as exc:
         warnings.append(f"Config saved but reload failed: {exc}")
 
-    # Cleanup wizard session
-    async with _get_wizard_sessions_lock():
-        _wizard_sessions.pop(wizard_id, None)
+    # Cleanup wizard session — caller already holds _get_wizard_sessions_lock().
+    _wizard_sessions.pop(wizard_id, None)
 
     return APIResponse(
         data=WizardStepOut(
