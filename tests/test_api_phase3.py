@@ -554,6 +554,7 @@ class TestWebSocketLifecycle:
             response = json.loads(ws.receive_text())
             assert response["type"] == "pong"
 
+    @pytest.mark.timeout(10)
     def test_ws_accepts_api_key(self, client: TestClient) -> None:
         """WebSocket should accept a valid API key (cgx_live_ prefix)."""
         # Register and create an API key.
