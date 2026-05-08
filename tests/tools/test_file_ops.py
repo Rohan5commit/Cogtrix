@@ -13,6 +13,7 @@ from src.tools.file_ops import (
     _RefLock,
     append_file,
     list_directory,
+    patch_file,
     read_file,
     set_allowed_write_dirs,
     write_file,
@@ -303,3 +304,70 @@ class TestGetAppendLock:
         with _append_lock_guard:
             for k in busy_keys:
                 _append_locks[k].ref_count = 0
+
+
+class TestPatchFile:
+    """patch_file correctness and concurrency safety."""
+
+    def test_patches_existing_file(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "target.txt").write_text("hello old world")
+        result = patch_file("target.txt", "old", "new")
+        assert result.startswith("Patched")
+        assert (tmp_cwd / "target.txt").read_text() == "hello new world"
+
+    def test_old_str_not_found_returns_error(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "target.txt").write_text("hello world")
+        result = patch_file("target.txt", "missing", "new")
+        assert result.startswith("Error: old_str not found")
+
+    def test_ambiguous_old_str_returns_error(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "target.txt").write_text("old old old")
+        result = patch_file("target.txt", "old", "new")
+        assert "found 3 times" in result
+
+    def test_uses_file_lock(self, tmp_cwd: Path) -> None:
+        """patch_file must acquire the per-file lock to prevent lost updates."""
+        (tmp_cwd / "target.txt").write_text("hello old world")
+
+        with patch("src.tools.file_ops._get_append_lock") as mock_get_lock:
+            mock_lock = mock_get_lock.return_value
+            mock_lock.__enter__ = lambda self: self  # type: ignore[no-untyped-def]
+            mock_lock.__exit__ = lambda *args: None  # type: ignore[no-untyped-def]
+
+            patch_file("target.txt", "old", "new")
+
+            mock_get_lock.assert_called_once_with(str(tmp_cwd / "target.txt"))
+
+    def test_concurrent_patches_are_serialized(self, tmp_cwd: Path) -> None:
+        """Two concurrent patches to the same file must not lose updates."""
+        import threading
+
+        (tmp_cwd / "target.txt").write_text("hello old world")
+        results: list[str] = []
+        barrier = threading.Barrier(2)
+
+        def patch_a() -> None:
+            barrier.wait()
+            results.append(patch_file("target.txt", "old", "NEW_A"))
+
+        def patch_b() -> None:
+            barrier.wait()
+            results.append(patch_file("target.txt", "old", "NEW_B"))
+
+        t1 = threading.Thread(target=patch_a)
+        t2 = threading.Thread(target=patch_b)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        # With proper locking, exactly one succeeds and one errors
+        successes = [r for r in results if r.startswith("Patched")]
+        errors = [r for r in results if r.startswith("Error")]
+        assert len(successes) == 1, f"Expected 1 success, got: {results}"
+        assert len(errors) == 1, f"Expected 1 error, got: {results}"
+
+        # The file must contain exactly one replacement
+        content = (tmp_cwd / "target.txt").read_text()
+        assert "old" not in content
+        assert ("NEW_A" in content) != ("NEW_B" in content)
