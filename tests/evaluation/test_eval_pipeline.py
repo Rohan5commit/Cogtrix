@@ -1126,14 +1126,14 @@ def test_procurement_supplier_registration_tool_descriptions_domain_context() ->
     validate = descs["validate_supplier_data"].lower()
 
     # register_supplier must name required registration fields
-    assert any(w in register for w in ("company", "tax", "address", "contact", "category")), (
-        "register_supplier must reference required registration fields"
-    )
+    assert any(
+        w in register for w in ("company", "tax", "address", "contact", "category")
+    ), "register_supplier must reference required registration fields"
 
     # validate_supplier_data must reference validation rules
-    assert any(w in validate for w in ("completeness", "format", "valid", "required", "errors")), (
-        "validate_supplier_data must reference validation checks"
-    )
+    assert any(
+        w in validate for w in ("completeness", "format", "valid", "required", "errors")
+    ), "validate_supplier_data must reference validation checks"
 
 
 def test_invoice_approval_tool_descriptions_domain_context() -> None:
