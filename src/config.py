@@ -278,6 +278,11 @@ class Config:
     # Allow shell/bash/python_exec in API sessions (disabled by default for safety)
     api_dangerous_tools: bool = False
 
+    # Enable data science modules (numpy, pandas, scipy) in python_exec
+    # WARNING: These modules bypass the AST sandbox via C-extensions.
+    # Set to true ONLY if you need numpy/pandas/scipy and understand the risks.
+    enable_datascience_modules: bool = False
+
     # Named flag profiles: profile_name -> {config_key: value}
     profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -1197,6 +1202,13 @@ def _apply_config_file(config: Config, path: Path) -> None:
         else:
             _log.warning("api_dangerous_tools must be a boolean, ignoring")
 
+    if "enable_datascience_modules" in data:
+        val = data["enable_datascience_modules"]
+        if isinstance(val, bool):
+            config.enable_datascience_modules = val
+        else:
+            _log.warning("enable_datascience_modules must be a boolean, ignoring")
+
     if "profiles" in data and isinstance(data["profiles"], dict):
         config.profiles = {
             str(k): dict(v) if isinstance(v, dict) else {} for k, v in data["profiles"].items()
@@ -1873,9 +1885,14 @@ def _apply_env_vars(config: Config) -> None:
     # Allowed read paths — comma-separated.
     if env_val := os.getenv("COGTRIX_ALLOWED_READ_PATHS"):
         config.allowed_read_paths = [p.strip() for p in env_val.split(",") if p.strip()]
+
     # Plugin tool directories — comma-separated.
     if env_val := os.getenv("COGTRIX_TOOL_DIRS"):
         config.tool_dirs = [p.strip() for p in env_val.split(",") if p.strip()]
+
+    # Data science modules — enable numpy/pandas/scipy in python_exec
+    if env_val := os.getenv("COGTRIX_ENABLE_DATASCIENCE_MODULES"):
+        config.enable_datascience_modules = env_val.lower() in ("true", "1", "yes")
 
 
 def _apply_cli_args(config: Config, args) -> None:

@@ -29,8 +29,7 @@ try:
         add: list[str] = Field(
             default_factory=list,
             description=(
-                "Tool names to load from the available catalog. "
-                "They become available immediately."
+                "Tool names to load from the available catalog. They become available immediately."
             ),
         )
         remove: list[str] = Field(
@@ -351,9 +350,10 @@ def configure_google_search_tool(config: Config) -> None:
 def configure_python_exec_tool(config: Config) -> None:
     """Configure the Python execution tool with session ID for persistent state."""
     try:
-        from src.tools.python_exec import set_session
+        from src.tools.python_exec import configure_datascience_modules, set_session
 
         set_session(config.session)
+        configure_datascience_modules(config.enable_datascience_modules)
     except ImportError:
         pass
 
@@ -573,9 +573,7 @@ def filter_unconfigured_tools(registry: ToolRegistry) -> None:
         log.debug("Removed unconfigured tool: %s", tool_name)
 
     if to_remove:
-        log.info(
-            f"Filtered {len(to_remove)} unconfigured tool(s): " f"{', '.join(sorted(to_remove))}"
-        )
+        log.info(f"Filtered {len(to_remove)} unconfigured tool(s): {', '.join(sorted(to_remove))}")
 
 
 # Tools that are pre-loaded without requiring request_tools.
@@ -777,8 +775,7 @@ def create_request_tools_tool(
         unknown_remove = [n for n in remove if n not in _protected and n not in _active]
         if valid_remove:
             parts.append(
-                f"Releasing: {', '.join(valid_remove)}. "
-                "They will be removed from the active set."
+                f"Releasing: {', '.join(valid_remove)}. They will be removed from the active set."
             )
         if blocked:
             parts.append(f"Cannot release (core to this mode): {', '.join(blocked)}.")

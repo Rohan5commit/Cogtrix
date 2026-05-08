@@ -445,23 +445,48 @@ SAFE_MODULES = {
     "time",  # Limited functionality (sleep, time)
 }
 
-# Optional data science modules (added if available)
+# Optional data science modules (C-extensions that bypass AST sandbox)
+# WARNING: These modules call C-level fopen/fwrite directly and completely
+# bypass the Python AST sandbox. Do NOT add to SAFE_MODULES unless explicitly enabled.
+# Users must set enable_datascience_modules=True in config to use them.
 OPTIONAL_MODULES = {"numpy", "pandas", "scipy"}
 
-# Check for optional modules and add them if available
+# Track which optional modules are importable (without adding to SAFE_MODULES)
 _AVAILABLE_OPTIONAL: dict[str, bool] = {}
-for _mod_name in OPTIONAL_MODULES:
-    try:
-        __import__(_mod_name)
-        SAFE_MODULES.add(_mod_name)
-        _AVAILABLE_OPTIONAL[_mod_name] = True
-    except ImportError:
-        _AVAILABLE_OPTIONAL[_mod_name] = False
 
 
 def get_available_modules() -> dict[str, bool]:
     """Return dict of optional modules and their availability."""
     return _AVAILABLE_OPTIONAL.copy()
+
+
+def configure_datascience_modules(enabled: bool) -> None:
+    """Configure data science modules (numpy, pandas, scipy) for python_exec.
+
+    When enabled, these C-extensions are added to SAFE_MODULES (if importable).
+    When disabled, they are removed from SAFE_MODULES to prevent sandbox escape.
+
+    This function should be called during tool configuration with the value
+    from config.enable_datascience_modules.
+
+    Note: Unlike the old import-time behavior, this function retries imports
+    at runtime, so modules installed after process start can be enabled.
+    """
+    # First remove all optional modules to ensure clean state
+    for _mod_name in OPTIONAL_MODULES:
+        SAFE_MODULES.discard(_mod_name)
+
+    # Add only if enabled AND importable (retry import to handle modules installed after init)
+    if enabled:
+        for _mod_name in OPTIONAL_MODULES:
+            if _mod_name not in SAFE_MODULES:
+                try:
+                    __import__(_mod_name)
+                    SAFE_MODULES.add(_mod_name)
+                    _AVAILABLE_OPTIONAL[_mod_name] = True
+                except ImportError:
+                    _AVAILABLE_OPTIONAL[_mod_name] = False
+                    pass
 
 
 def _check_ast_security(tree: ast.AST) -> tuple[bool, str]:
