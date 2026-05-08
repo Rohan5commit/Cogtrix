@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 
+from src.memory.distillation import distill_summary
 from src.memory.json_store import JsonFileMemoryStore
 from src.memory.modes.code import CodeDevelopmentMemoryManager
 from src.memory.modes.conversation import ConversationMemoryManager
@@ -119,6 +120,84 @@ class TestGenerateSummary:
             result = generate_summary(mock_llm, msgs, existing_summary="existing")
 
         assert result == "existing"
+
+
+class TestDistillSummary:
+    def test_extracts_facts_from_llm_response(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = MagicMock(
+            content="- User prefers Python\n- Deadline is Friday"
+        )
+
+        facts = distill_summary(mock_llm, "Some session summary")
+        assert facts == ["User prefers Python", "Deadline is Friday"]
+        mock_llm.invoke.assert_called_once()
+
+    def test_returns_empty_list_on_llm_failure(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = RuntimeError("API error")
+
+        facts = distill_summary(mock_llm, "Some session summary")
+        assert facts == []
+
+    def test_returns_empty_list_on_llm_timeout(self):
+        import time
+        from unittest.mock import patch
+
+        mock_llm = MagicMock()
+
+        def _slow_invoke(_prompt) -> MagicMock:
+            time.sleep(2)
+            return MagicMock(content="fact")
+
+        mock_llm.invoke.side_effect = _slow_invoke
+
+        with patch("src.memory.distillation._DISTILL_TIMEOUT_SECONDS", 0.1):
+            facts = distill_summary(mock_llm, "Some session summary")
+
+        assert facts == []
+
+    def test_returns_empty_list_for_empty_summary(self):
+        mock_llm = MagicMock()
+        facts = distill_summary(mock_llm, "   ")
+        assert facts == []
+        mock_llm.invoke.assert_not_called()
+
+    def test_hung_thread_returns_within_guard_timeout(self):
+        """A truly hung LLM thread must not block the caller on __exit__.
+
+        Regression for Ami Wong review finding: ``with ThreadPoolExecutor``
+        calls ``shutdown(wait=True)`` in ``__exit__``, which blocks on the
+        hung thread.  Using manual ``finally: pool.shutdown(wait=False)``
+        must return within a few seconds even when the mock blocks forever.
+        """
+        import threading
+        import time
+        from unittest.mock import patch
+
+        mock_llm = MagicMock()
+        stop_event = threading.Event()
+
+        def _never_return(_prompt):
+            # Use a long timeout so the thread eventually exits on its own,
+            # avoiding a non-daemon thread that blocks pytest shutdown.
+            stop_event.wait(timeout=60)
+            return MagicMock(content="fact")
+
+        mock_llm.invoke.side_effect = _never_return
+
+        start = time.monotonic()
+        with patch("src.memory.distillation._DISTILL_TIMEOUT_SECONDS", 0.1):
+            facts = distill_summary(mock_llm, "Some session summary")
+        elapsed = time.monotonic() - start
+
+        # Release the worker thread so pytest can exit cleanly.
+        stop_event.set()
+
+        # Must return quickly — the internal timeout is 0.1s and shutdown is
+        # non-blocking, so anything > 5s means __exit__ is still joining.
+        assert elapsed < 5, f"Function blocked for {elapsed:.1f}s — likely __exit__ hang"
+        assert facts == []
 
 
 # ── SessionVectorStore unit tests ───────────────────────────────────
