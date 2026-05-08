@@ -42,6 +42,33 @@ class TestScrubSecrets:
         raw = "hello world"
         assert _scrub_secrets(raw) == raw
 
+    def test_passthrough_benign_token_word(self) -> None:
+        """Standalone 'token' in prose must NOT be redacted (#994)."""
+        raw = "Generating auth token for user"
+        assert _scrub_secrets(raw) == raw
+
+    def test_passthrough_benign_password_word(self) -> None:
+        """Standalone 'password' in prose must NOT be redacted (#994)."""
+        raw = "Password reset email sent"
+        assert _scrub_secrets(raw) == raw
+
+    def test_passthrough_benign_secret_word(self) -> None:
+        """Standalone 'secret' in prose must NOT be redacted (#994)."""
+        raw = "Checking secret store availability"
+        assert _scrub_secrets(raw) == raw
+
+    def test_redacts_key_name_with_colon(self) -> None:
+        """Key names followed by ':' must still be redacted."""
+        raw = "Authorization: Bearer xxx"
+        result = _scrub_secrets(raw)
+        assert "Authorization" not in result
+
+    def test_redacts_key_name_with_equals(self) -> None:
+        """Key names followed by '=' must still be redacted."""
+        raw = "api_key=short"
+        result = _scrub_secrets(raw)
+        assert "api_key" not in result
+
 
 @pytest.mark.skipif(
     LLMObservabilityHandler is None,
