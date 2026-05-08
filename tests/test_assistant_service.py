@@ -113,6 +113,18 @@ class TestBuildSystemPrompt:
         result = AssistantService._build_system_prompt(asst_cfg, "fallback", "cli wins")
         assert result == "cli wins"
 
+    def test_data_dir_none_enforces_cwd_containment(self, tmp_path):
+        from src.assistant.service import _ASSISTANT_SYSTEM_PROMPT
+
+        # Create a prompt file that points outside cwd when data_dir=None
+        outside_file = tmp_path / "outside" / "prompt.txt"
+        outside_file.parent.mkdir()
+        outside_file.write_text("outside content")
+
+        asst_cfg = {"system_prompt_file": str(outside_file)}
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=None)
+        assert result == _ASSISTANT_SYSTEM_PROMPT
+
 
 # ── TestLifecycle ────────────────────────────────────────────────────────────
 
