@@ -142,7 +142,7 @@ class FileInfoInput(BaseModel):
     path: str | dict = Field(description="Path to the file or directory")
 
 
-def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path | None]:
+def _validate_path(path: str | Path, is_write: bool = False) -> tuple[bool, str, Path | None]:
     """
     Validate a file path for safety.
 
@@ -208,7 +208,7 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
         cwd = cwd.resolve()
 
         # Check for path traversal attempts
-        if ".." in path:
+        if isinstance(path, str) and ".." in path:
             in_allowed = False
             try:
                 p.relative_to(cwd)
@@ -280,7 +280,7 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
 
 
 def read_file(
-    path: str,
+    path: str | dict[str, str],
     encoding: str = "utf-8",
     start_line: int = 0,
     max_lines: int | None = None,
@@ -373,7 +373,7 @@ def read_file(
         return f"Error reading file: {e}"
 
 
-def write_file(path: str, content: str, encoding: str = "utf-8") -> str:
+def write_file(path: str | dict[str, str], content: str, encoding: str = "utf-8") -> str:
     """
     Write content to a file. Creates the file if it doesn't exist.
     WARNING: This will overwrite existing files.
@@ -386,7 +386,17 @@ def write_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
-    is_valid, error, resolved = _validate_path(path, is_write=True)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for write_file"
+    # Type checkers don't know the dict has been unwrapped; use type: ignore
+    is_valid, error, resolved = _validate_path(path, is_write=True)  # type: ignore[arg-type]
     if not is_valid:
         return f"Error: {error}"
 
@@ -409,7 +419,7 @@ def write_file(path: str, content: str, encoding: str = "utf-8") -> str:
         return f"Error writing file: {e}"
 
 
-def append_file(path: str, content: str, encoding: str = "utf-8") -> str:
+def append_file(path: str | dict[str, str], content: str, encoding: str = "utf-8") -> str:
     """
     Append content to a file. Creates the file if it doesn't exist.
 
@@ -421,7 +431,17 @@ def append_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
-    is_valid, error, resolved = _validate_path(path, is_write=True)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for append_file"
+    # Type checkers don't know the dict has been unwrapped; use type: ignore
+    is_valid, error, resolved = _validate_path(path, is_write=True)  # type: ignore[arg-type]
     if not is_valid:
         return f"Error: {error}"
 
@@ -445,9 +465,9 @@ def append_file(path: str, content: str, encoding: str = "utf-8") -> str:
 
 
 def list_directory(
-    path: str | dict = ".",
+    path: str | dict[str, str] = ".",
     pattern: str = "*",
-    show_hidden: bool | dict = False,
+    show_hidden: bool | dict[str, bool] = False,
 ) -> str:
     """
     List contents of a directory.
@@ -472,7 +492,8 @@ def list_directory(
     if isinstance(show_hidden, dict):
         show_hidden = show_hidden.get("show_hidden", False)
 
-    is_valid, error, resolved = _validate_path(path)
+    # Type checkers don't know the dict has been unwrapped; use type: ignore
+    is_valid, error, resolved = _validate_path(path)  # type: ignore[arg-type]
     if not is_valid:
         return f"Error: {error}"
 
@@ -521,12 +542,12 @@ def list_directory(
 
 
 class PatchFileInput(BaseModel):
-    path: str | dict = Field(..., description="Path to the file to patch.")
+    path: str | dict[str, str] = Field(..., description="Path to the file to patch.")
     old_str: str = Field(..., description="Exact string to find in the file (must be unique).")
     new_str: str = Field(..., description="Replacement string.")
 
 
-def patch_file(path: str, old_str: str, new_str: str) -> str:
+def patch_file(path: str | dict[str, str], old_str: str, new_str: str) -> str:
     """
     Surgically replace an exact string in a file.
 
@@ -543,7 +564,17 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
     Returns:
         Success message or a descriptive error string.
     """
-    is_valid, error, resolved = _validate_path(path, is_write=True)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for patch_file"
+    # Type checkers don't know the dict has been unwrapped; use type: ignore
+    is_valid, error, resolved = _validate_path(path, is_write=True)  # type: ignore[arg-type]
     if not is_valid:
         return f"Error: {error}"
 
@@ -557,6 +588,14 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
         return f"Error: Not a file: {path}"
 
     try:
+        file_size = resolved.stat().st_size
+        _MAX_READ_BYTES = 100 * 1024 * 1024  # 100 MB
+        if file_size > _MAX_READ_BYTES:
+            return (
+                f"Error: File too large ({file_size / (1024 * 1024):.1f} MB). "
+                f"Maximum readable size is {_MAX_READ_BYTES // (1024 * 1024)} MB."
+            )
+
         content = resolved.read_text(encoding="utf-8")
     except PermissionError:
         return f"Error: Permission denied reading: {path}"
@@ -594,7 +633,7 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
     )
 
 
-def file_info(path: str | dict) -> str:
+def file_info(path: str | dict[str, str]) -> str:
     """
     Get detailed information about a file or directory.
 
@@ -613,7 +652,8 @@ def file_info(path: str | dict) -> str:
         else:
             return "Error: Invalid arguments for file_info"
 
-    is_valid, error, resolved = _validate_path(path)
+    # Type checkers don't know the dict has been unwrapped; use type: ignore
+    is_valid, error, resolved = _validate_path(path)  # type: ignore[arg-type]
     if not is_valid:
         return f"Error: {error}"
 

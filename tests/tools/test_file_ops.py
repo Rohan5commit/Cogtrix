@@ -13,6 +13,7 @@ from src.tools.file_ops import (
     _RefLock,
     append_file,
     list_directory,
+    patch_file,
     read_file,
     set_allowed_write_dirs,
     write_file,
@@ -303,3 +304,72 @@ class TestGetAppendLock:
         with _append_lock_guard:
             for k in busy_keys:
                 _append_locks[k].ref_count = 0
+
+
+class TestBug1028DictPathHandling:
+    """#1028: write_file, append_file, patch_file must accept dict path args
+    consistent with read_file, list_directory, and file_info."""
+
+    def test_write_file_accepts_dict_with_path_key(self, tmp_cwd: Path) -> None:
+        result = write_file({"path": "dict_write.txt"}, "hello dict")
+        assert "Successfully wrote" in result
+        assert (tmp_cwd / "dict_write.txt").read_text() == "hello dict"
+
+    def test_write_file_accepts_dict_with_absolute_path_key(self, tmp_cwd: Path) -> None:
+        result = write_file({"absolute_path": str(tmp_cwd / "abs_write.txt")}, "absolute")
+        assert "Successfully wrote" in result
+        assert (tmp_cwd / "abs_write.txt").read_text() == "absolute"
+
+    def test_write_file_rejects_dict_with_no_recognized_key(self, tmp_cwd: Path) -> None:
+        result = write_file({"unknown_key": "/some/path"}, "data")
+        assert result == "Error: Invalid arguments for write_file"
+
+    def test_append_file_accepts_dict_with_path_key(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "append_dict.txt").write_text("line1\n")
+        result = append_file({"path": "append_dict.txt"}, "line2\n")
+        assert "Successfully appended" in result
+        assert (tmp_cwd / "append_dict.txt").read_text() == "line1\nline2\n"
+
+    def test_append_file_rejects_dict_with_no_recognized_key(self, tmp_cwd: Path) -> None:
+        result = append_file({"unknown_key": "/some/path"}, "data")
+        assert result == "Error: Invalid arguments for append_file"
+
+    def test_patch_file_accepts_dict_with_path_key(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "patch_dict.txt").write_text("old text here")
+        result = patch_file({"path": "patch_dict.txt"}, "old text", "new text")
+        assert "Patched" in result
+        assert (tmp_cwd / "patch_dict.txt").read_text() == "new text here"
+
+    def test_patch_file_rejects_dict_with_no_recognized_key(self, tmp_cwd: Path) -> None:
+        result = patch_file({"unknown_key": "/some/path"}, "old", "new")
+        assert result == "Error: Invalid arguments for patch_file"
+
+
+class TestBug1242PatchFileSizeCheck:
+    """#1242: patch_file must have file size check like read_file (100 MB limit)."""
+
+    def test_patch_file_rejects_file_over_100_mb(self, tmp_cwd: Path) -> None:
+        """File larger than 100 MB should be rejected with clear error."""
+        large_file = tmp_cwd / "large_patch.txt"
+        # Create a file slightly over 100 MB (101 MB)
+        over_limit = 101 * 1024 * 1024
+        large_file.write_bytes(b"x" * over_limit)
+
+        result = patch_file(str(large_file), "old", "new")
+        assert "Error: File too large" in result
+        assert "101.0 MB" in result
+        assert "Maximum readable size is 100 MB" in result
+
+    def test_patch_file_accepts_file_under_100_mb(self, tmp_cwd: Path) -> None:
+        """File under 100 MB should be processed normally."""
+        small_file = tmp_cwd / "small_patch.txt"
+        # Create a file under the limit (99 MB) with a unique marker string
+        under_limit = 99 * 1024 * 1024
+        content = b"x" * (under_limit - len(b"MARKER")) + b"MARKER"
+        small_file.write_bytes(content)
+
+        result = patch_file(str(small_file), "MARKER", "REPLACED")
+        assert "Patched" in result
+        # Verify the replacement happened
+        assert b"REPLACED" in small_file.read_bytes()
+        assert b"MARKER" not in small_file.read_bytes()
