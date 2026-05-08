@@ -314,26 +314,42 @@ def build_call_model_node(
             _consecutive_errors[0] = 0
             _consecutive_identical_error_count[0] = 0
             _last_identical_error_signature[0] = None
-            _graph_log.info("Stuck detected — forcing thinking break (no tools for this round)")
+            _graph_log.info(
+                "Stuck detected — forcing thinking break (only request_tools available)"
+            )
             msgs.append(
                 HumanMessage(
                     content=(
-                        "[THINKING BREAK — tools temporarily disabled]\n"
+                        "[THINKING BREAK — most tools temporarily disabled]\n"
                         "You have been repeating similar actions that keep failing. "
                         "STOP and think carefully:\n\n"
                         "1. Review your checkpoints — what has actually WORKED so far?\n"
                         "2. What approaches have FAILED and WHY? List each failed category.\n"
-                        "3. Have you SEARCHED THE WEB? If not, your first action after this "
-                        'break MUST be: request_tools(add=["search_web"]) then search.\n'
+                        "3. Have you SEARCHED THE WEB? If not, after this analysis call "
+                        'request_tools(add=["search_web"]) then search.\n'
                         "4. List exactly THREE categorically different strategies you "
                         "haven't tried. 'Different category' means a completely different "
                         "method — not the same method with a different URL or version.\n\n"
                         "Write out your analysis and pick ONE of your three strategies. "
                         "Do NOT guess URLs — search for real ones. "
-                        "Your tools will be restored after this response."
+                        "request_tools is still available so you can load whatever you need; "
+                        "all other tools are restored on the next round.\n\n"
+                        "If you intend to call a tool, emit a structured tool_call — "
+                        "do NOT write the call as XML in your text response."
                     )
                 )
             )
+            # Keep request_tools bound so the model can fix the underlying
+            # 'tool not loaded' problem during the thinking break itself.
+            # Stripping every tool forces the model into a text-only mode where
+            # qwen3-coder and similar models emit XML tool calls in content.
+            _request_tools_only = [
+                t for t in (active_tools_list or []) if getattr(t, "name", "") == "request_tools"
+            ]
+            if _request_tools_only:
+                think_model = llm.bind_tools(_request_tools_only)
+            else:
+                think_model = llm
             think_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
             _cm_t1 = time.monotonic()
             with start_span(
@@ -345,12 +361,15 @@ def build_call_model_node(
                 },
             ) as _llm_span:
                 try:
-                    response = _invoke_with_timeout(llm, think_messages, config, 180)
+                    response = _invoke_with_timeout(think_model, think_messages, config, 180)
                 except RuntimeError as exc:
                     _llm_span.record_exception(exc)
                     _llm_span.set_status(Status(StatusCode.ERROR, str(exc)))
                     _graph_log.warning("LLM timed out during thinking break")
                     return {"messages": []}
+                from src.orchestration.phases import normalize_native_tool_calls
+
+                response = normalize_native_tool_calls(response)
                 if is_trace():
                     _graph_log.debug(
                         "⏱ call_model thinking_break: %.0fms",
@@ -534,6 +553,16 @@ def build_call_model_node(
                         f"({_context_max_tokens:,} tokens) even after emergency compression. "
                         "Start a new session with /session new."
                     ) from _retry_exc
+
+            # Some models (DeepSeek-V3 via OpenRouter, qwen3-coder) emit
+            # tool calls in their native format inside the assistant
+            # content rather than via structured tool_calls.  Pull those
+            # out before downstream routing reads the message shape.
+            # No-op when the response uses standard structured calls.
+            from src.orchestration.phases import normalize_native_tool_calls
+
+            response = normalize_native_tool_calls(response)
+
             if is_trace():
                 _graph_log.debug(
                     "⏱ call_model model.invoke: %.0fms", (time.monotonic() - _cm_t1) * 1000

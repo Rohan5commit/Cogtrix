@@ -367,7 +367,12 @@ class TestBuildAgentGraph:
         assert mock_llm.invoke.call_count == 1
 
     def test_phantom_exhaustion(self):
-        """After MAX_PHANTOM_RETRIES (3) phantoms, a fallback AIMessage is returned."""
+        """After MAX_PHANTOM_RETRIES (3) phantoms, a fallback AIMessage is returned.
+
+        After the May 2026 user-disaster fix, the give-up branch synthesizes
+        from accumulated state.  With no checkpoints / tool results in this
+        all-phantoms scenario, the polite "rephrase" fallback fires.
+        """
         phantoms = [_phantom_message(f"p{i}") for i in range(10)]
         mock_llm = _make_mock_llm(phantoms)
 
@@ -384,7 +389,10 @@ class TestBuildAgentGraph:
         messages = result.get("messages", [])
         ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
         assert len(ai_messages) >= 1
-        assert any("persistent formatting issues" in m.content for m in ai_messages)
+        # The fallback message (when nothing is accumulated) is the polite
+        # "rephrase the question" prompt, replacing the older hard-coded
+        # "persistent formatting issues" text.
+        assert any("rephrase" in m.content.lower() for m in ai_messages)
 
     def test_tool_execution(self):
         """AIMessage with tool_calls triggers process_tools then loops back."""

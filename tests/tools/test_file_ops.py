@@ -349,8 +349,15 @@ class TestGetAppendLock:
                 _append_locks[k].ref_count = 0
 
 
-class TestPatchFile:
-    """patch_file correctness and concurrency safety."""
+class TestPatchFileLocking:
+    """patch_file additional correctness paths and per-file lock behaviour.
+
+    Renamed from a second ``TestPatchFile`` (collided with the class at
+    line 149 — the second definition shadowed the first, so the basic
+    correctness tests never ran).  Split intentionally: this class
+    covers locking and concurrent-patch semantics; basic correctness
+    stays in TestPatchFile above.
+    """
 
     def test_patches_existing_file(self, tmp_cwd: Path) -> None:
         (tmp_cwd / "target.txt").write_text("hello old world")

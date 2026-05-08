@@ -561,6 +561,10 @@ def extract_response(result: Any, log: Any = None, prior_count: int = 0) -> str 
     # Only search messages produced this turn (after prior_count)
     turn_messages = messages[prior_count:] if prior_count > 0 else messages
 
+    # Imported here so the tests don't pay the import cost when extract_response
+    # isn't on the hot path.
+    from src.orchestration.phases import strip_foreign_tool_call_xml
+
     for msg in reversed(turn_messages):
         if isinstance(msg, ToolMessage):
             continue
@@ -568,13 +572,19 @@ def extract_response(result: Any, log: Any = None, prior_count: int = 0) -> str 
         if isinstance(msg, AIMessage):
             text = extract_ai_content(msg)
             if text:
-                return text
+                cleaned = strip_foreign_tool_call_xml(text)
+                # Only return cleaned text if there's still meaningful content
+                # after stripping; an all-XML response should fall through.
+                if isinstance(cleaned, str) and cleaned.strip():
+                    return cleaned
             continue
 
         if isinstance(msg, dict) and msg.get("type") in ("ai", "aimessage"):
             text = extract_ai_content(msg)
             if text:
-                return text
+                cleaned = strip_foreign_tool_call_xml(text)
+                if isinstance(cleaned, str) and cleaned.strip():
+                    return cleaned
 
     if log:
         if log.isEnabledFor(10):  # logging.DEBUG

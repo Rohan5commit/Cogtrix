@@ -209,6 +209,14 @@ def run_gate2_smoke(
             )
             if not final_passed:
                 any_failures = True
+                # On failure, emit the final response (truncated) and the
+                # actual tool calls made so the failure is diagnosable from
+                # CI logs alone, without needing to re-run locally.
+                _final_text = (result.final_response or "").strip()
+                if len(_final_text) > 600:
+                    _final_text = _final_text[:600] + " …[truncated]"
+                emit(f"[gate2]   tools_called={result.tool_calls_made or '[]'}")
+                emit(f"[gate2]   final_response={_final_text!r}")
 
     return 1 if any_failures else 0
 
