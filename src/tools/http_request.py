@@ -139,7 +139,12 @@ def _is_blocked_ip(ip_str: str) -> bool:
     if ip in _CGNAT_NETWORK:
         return True
     return (
-        ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
     )
 
 
@@ -488,7 +493,8 @@ def http_get(
         return f"Error: Request timed out after {timeout} seconds"
     except requests.exceptions.ConnectionError as e:
         _record_failure(url)
-        return f"Error: Connection failed - {e}"
+        log.debug("Connection error details: %s", e)
+        return "Error: Connection failed — could not reach the specified URL"
     except requests.exceptions.RequestException as e:
         return f"Error: Request failed - {e}"
     except Exception as e:  # noqa: BLE001
@@ -598,7 +604,8 @@ def http_post(
         return f"Error: Request timed out after {timeout} seconds"
     except requests.exceptions.ConnectionError as e:
         _record_failure(url)
-        return f"Error: Connection failed - {e}"
+        log.debug("Connection error details: %s", e)
+        return "Error: Connection failed — could not reach the specified URL"
     except requests.exceptions.RequestException as e:
         return f"Error: Request failed - {e}"
     except Exception as e:  # noqa: BLE001
