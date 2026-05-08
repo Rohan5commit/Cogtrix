@@ -913,6 +913,148 @@ def test_cost_ceiling_skipped_when_budget_zero() -> None:
     assert _cost_ceiling_breached(scenario, result) is False
 
 
+# ── Strict gate (issue #1268): structural completion AND judge approval ─────
+
+
+def _gate_eval_inputs(
+    *,
+    task_completion: bool,
+    error: str | None = None,
+    actual_cost_usd: float = 0.0,
+) -> tuple[Any, Any]:
+    """Build a (scenario, result) pair tuned for the strict-gate tests."""
+    from tests.evaluation.runner import EvalResult, EvalScenario
+
+    scenario = EvalScenario(
+        id="gate_test",
+        domain="d",
+        title="t",
+        description="",
+        user_prompt="",
+        system_prompt="",
+        tools_required=["a", "b", "c"],
+        expected_outcome="",
+        success_criteria=[],
+        budget_usd_estimate=0.10,
+    )
+    result = EvalResult(
+        scenario_id="gate_test",
+        model_id="m",
+        model_display_name="M",
+        passed=task_completion,
+        tool_calls_made=["a", "b", "c"] if task_completion else ["a"],
+        tool_calls_required=["a", "b", "c"],
+        turns_used=2,
+        elapsed_seconds=1.0,
+        final_response="ok",
+        error=error,
+        task_completion=task_completion,
+        actual_cost_usd=actual_cost_usd,
+    )
+    return scenario, result
+
+
+def test_strict_gate_passes_when_completion_and_judge_both_pass() -> None:
+    """Issue #1268: full happy path — all required tools called AND judge
+    score above threshold → run passes."""
+    from tests.evaluation.ci_gate2 import _final_passed
+
+    scenario, result = _gate_eval_inputs(task_completion=True)
+    assert _final_passed(scenario, result, score=0.95) is True
+
+
+def test_strict_gate_fails_when_partial_completion_even_with_judge_pass() -> None:
+    """Issue #1268 root cause: DeepSeek-V3 called 1 of 3 required tools and
+    the judge gave it a 0.50 (text sounded coherent).  Today that flips
+    final_passed to True; the strict gate must flip it to False so a real
+    partial-completion failure cannot squeak past on judge prose alone.
+    """
+    from tests.evaluation.ci_gate2 import _final_passed
+
+    scenario, result = _gate_eval_inputs(task_completion=False)
+    # Judge thinks the response is fine — but only one of three tools fired.
+    assert _final_passed(scenario, result, score=0.95) is False
+    # Even at exactly the judge threshold, partial completion still fails.
+    assert _final_passed(scenario, result, score=0.50) is False
+
+
+def test_strict_gate_fails_when_judge_below_threshold() -> None:
+    """Existing behaviour preserved: a judge below 0.5 fails regardless of
+    structural completion.  Confirms we did not regress the qualitative
+    half of the gate."""
+    from tests.evaluation.ci_gate2 import _final_passed
+
+    scenario, result = _gate_eval_inputs(task_completion=True)
+    assert _final_passed(scenario, result, score=0.49) is False
+
+
+def test_strict_gate_fails_when_run_errored() -> None:
+    """A non-empty error trumps both gates (auth fail, timeout, etc.)."""
+    from tests.evaluation.ci_gate2 import _final_passed
+
+    scenario, result = _gate_eval_inputs(task_completion=True, error="boom")
+    assert _final_passed(scenario, result, score=1.0) is False
+
+
+def test_strict_gate_fails_when_cost_ceiling_breached() -> None:
+    """The D2 cost-ceiling check must still fire on top of the strict gate.
+    A run that calls every tool AND wins the judge but spends 5× budget
+    is still a failure."""
+    from tests.evaluation.ci_gate2 import _final_passed
+
+    scenario, result = _gate_eval_inputs(
+        task_completion=True,
+        actual_cost_usd=0.50,  # 5× the $0.10 budget — over 3× ceiling
+    )
+    assert _final_passed(scenario, result, score=1.0) is False
+
+
+# ── Eval temperature pinning (issue #1268, Path C item 2) ────────────────────
+
+
+def test_run_scenario_pins_agent_temperature_to_zero() -> None:
+    """Gate 2 evaluation must call the agent LLM with temperature=0.0.
+
+    Default LangChain temperature is 0.7 which made DeepSeek-V3 occasionally
+    wrap up after the first tool call instead of batching all three; pinning
+    to 0.0 makes evaluations deterministic per (model, scenario, prompt).
+    """
+    from tests.evaluation.runner import (
+        ModelConfig,
+        load_all_scenarios,
+        run_scenario,
+    )
+
+    scenarios = load_all_scenarios()
+    scenario = next(s for s in scenarios if s.id == "procurement_po_approval_basic")
+
+    runner_llm = _ScriptedLLM(_responses_for_scenario(scenario))
+    model = ModelConfig(
+        id="m",
+        provider="openai",
+        display_name="M",
+        tier="A",
+        smoke=True,
+        env_key="MOCK_API_KEY",
+        model_id="m",
+    )
+
+    captured: dict[str, Any] = {}
+
+    def fake_build_llm(model_arg: ModelConfig, **kwargs: Any) -> Any:
+        captured["temperature"] = kwargs.get("temperature")
+        return runner_llm
+
+    with patch.dict("os.environ", {"MOCK_API_KEY": "fake-key"}):
+        with patch("tests.evaluation.runner._build_llm", side_effect=fake_build_llm):
+            run_scenario(scenario, model)
+
+    assert captured["temperature"] == 0.0, (
+        "run_scenario must pin temperature=0.0 for the agent LLM — non-deterministic "
+        "sampling caused issue #1268 (DeepSeek partial completion)"
+    )
+
+
 # ── New scenario YAML smoke checks ───────────────────────────────────────────
 
 

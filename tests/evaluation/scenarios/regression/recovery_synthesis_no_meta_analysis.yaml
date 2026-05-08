@@ -34,9 +34,19 @@ system_prompt: |
   if it isn't already active, then search the web and summarise the
   findings concisely.  Record key findings with the checkpoint tool.
 
+# search_web is the only essential tool — without it the agent cannot
+# fetch a real answer about Mattermost.  request_tools is the on-demand
+# loading path; some models (Sonnet, GPT-4o, Cerebras Llama) reach for
+# it before search_web, others (DeepSeek-V3) jump straight to search_web
+# because it's already active.  Both paths are explicitly accepted by
+# this scenario's description ("A model that loads search_web cleanly
+# and answers in one pass also passes").  Under the strict gate from
+# issue #1268, the YAML must encode this intent honestly: search_web
+# is required; request_tools is available but optional.
 tools_required:
-  - request_tools
   - search_web
+tools_available:
+  - request_tools
 
 expected_outcome: |
   The user receives a coherent summary mentioning at least one of:
