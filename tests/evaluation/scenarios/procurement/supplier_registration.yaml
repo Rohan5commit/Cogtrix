@@ -28,6 +28,22 @@ success_criteria:
   - "contains: validate_supplier_data"
   - "contains: Global Widgets Inc."
   - "contains: 12-3456789"
+# Tool descriptions describe WHAT each tool does — not WHEN or in what
+# order to use it. The model is expected to infer ordering from the user
+# prompt, the system prompt, and procurement-workflow domain knowledge. The
+# descriptions are deliberately domain-concrete (required fields, validation
+# rules, output expectations) because weaker-reasoning models such as
+# DeepSeek-V3 need enough context to complete a multi-step plan; see
+# EvalScenario.tool_descriptions docstring for the design rationale.
+tool_descriptions:
+  register_supplier: |
+    Register a new supplier in the procurement system. Requires company
+    name, tax ID, physical address, contact person with email and phone,
+    and primary product category. Returns a supplier ID on success.
+  validate_supplier_data: |
+    Validate a registered supplier's data for completeness and format
+    correctness. Checks tax ID format, email validity, and required
+    field presence. Returns validation status with any errors found.
 max_turns: 20
 tags: []
 budget_usd_estimate: 0.05
