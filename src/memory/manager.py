@@ -192,6 +192,22 @@ class BaseMemoryManager(ABC):
         """
         self._llm = llm
 
+    def configure_compression(
+        self, max_context_tokens: int, compression_llm: Any | None = None
+    ) -> None:
+        """Set TCC (Tiered Context Compression) parameters.
+
+        Called from ``session_bridge.py`` after ``AgentRunConfig`` is built
+        so that background roll-forward jobs use the correct context budget
+        and compression LLM.
+
+        Args:
+            max_context_tokens: Maximum tokens allowed in the context window.
+            compression_llm: Optional dedicated LLM for compression tasks.
+        """
+        self._max_context_tokens = max_context_tokens
+        self._compression_llm = compression_llm
+
     def set_embeddings(
         self, embedding_fn: Any, embedding_model: str, vector_store_dir: str | None = None
     ) -> None:

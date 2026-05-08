@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import signal
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -73,7 +72,7 @@ class TestBuildSystemPrompt:
         prompt_file = tmp_path / "prompt.txt"
         prompt_file.write_text("file prompt content")
         asst_cfg = {"system_prompt_file": str(prompt_file)}
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback")
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=str(tmp_path))
         assert result == "file prompt content"
 
     def test_file_config_missing_file_falls_to_default(self):
@@ -89,7 +88,7 @@ class TestBuildSystemPrompt:
         prompt_file = tmp_path / "empty.txt"
         prompt_file.write_text("   ")
         asst_cfg = {"system_prompt_file": str(prompt_file)}
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback")
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=str(tmp_path))
         assert result == _ASSISTANT_SYSTEM_PROMPT
 
     def test_default_prompt_when_nothing_configured(self):
@@ -110,8 +109,22 @@ class TestBuildSystemPrompt:
             "system_prompt": "inline prompt",
             "system_prompt_file": str(prompt_file),
         }
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback", "cli wins")
+        result = AssistantService._build_system_prompt(
+            asst_cfg, "fallback", "cli wins", data_dir=str(tmp_path)
+        )
         assert result == "cli wins"
+
+    def test_data_dir_none_enforces_cwd_containment(self, tmp_path):
+        from src.assistant.service import _ASSISTANT_SYSTEM_PROMPT
+
+        # Create a prompt file that points outside cwd when data_dir=None
+        outside_file = tmp_path / "outside" / "prompt.txt"
+        outside_file.parent.mkdir()
+        outside_file.write_text("outside content")
+
+        asst_cfg = {"system_prompt_file": str(outside_file)}
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=None)
+        assert result == _ASSISTANT_SYSTEM_PROMPT
 
 
 # ── TestLifecycle ────────────────────────────────────────────────────────────
@@ -521,11 +534,14 @@ class TestDeferralWiring:
         svc, handler_instance = service
         # Extract the callback that was wired
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
-        # The callback should submit handle_batch to the executor
+        # Use an Event so we don't rely on scheduling timing.
+        called = threading.Event()
+        original = handler_instance.handle_batch.side_effect
+        handler_instance.handle_batch.side_effect = lambda *a, **kw: called.set()
         callback(["msg"], _make_channel(), 0, "test::key")
-        # Give the executor a moment to process
-        time.sleep(0.1)
+        assert called.wait(timeout=5), "handle_batch was not called within 5 seconds"
         handler_instance.handle_batch.assert_called_once()
+        handler_instance.handle_batch.side_effect = original
 
     def test_reprocess_callback_returns_none(self, service):
         """BUG #907: callback currently returns None (PR #974 changes to bool)."""
@@ -537,11 +553,15 @@ class TestDeferralWiring:
     def test_reprocess_callback_passes_is_reprocessing_flag(self, service):
         svc, handler_instance = service
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
+        called = threading.Event()
+        original = handler_instance.handle_batch.side_effect
+        handler_instance.handle_batch.side_effect = lambda *a, **kw: called.set()
         callback(["msg"], _make_channel(), 1, "test::key")
-        time.sleep(0.1)
+        assert called.wait(timeout=5), "handle_batch was not called within 5 seconds"
         _, kwargs = handler_instance.handle_batch.call_args
         assert kwargs.get("is_reprocessing") is True
         assert kwargs.get("deferral_depth") == 2
+        handler_instance.handle_batch.side_effect = original
 
     def test_no_deferral_manager_when_disabled(self, tmp_path: Path):
         cfg = _make_config(tmp_path, deferral={"enabled": False})

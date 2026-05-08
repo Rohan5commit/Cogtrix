@@ -567,10 +567,7 @@ async def _run_message_turn_inner(
                 "text": response_text,
             },
         }
-        try:
-            await asyncio.wait_for(session.ws_queue.put(done_msg), timeout=5.0)
-        except TimeoutError:
-            log.warning("Queue put timeout, dropping done message for session %s", session.id)
+        await session.ws_queue.put(done_msg)
     finally:
         # Clear the active confirmation UI so stale references never linger
         # after the turn completes or is cancelled (BUG-FORGE-001).

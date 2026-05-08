@@ -142,8 +142,10 @@ async def warm_session(record: ApiSessionRecord, app_state: Any) -> ApiSession:
         # Wire TCC helper attributes onto the memory manager so that background
         # roll-forward jobs use the correct context budget and compression LLM.
         if memory_manager is not None:
-            memory_manager._max_context_tokens = run_config.max_context_tokens  # type: ignore[attr-defined]
-            memory_manager._compression_llm = run_config.compression_llm  # type: ignore[attr-defined]
+            memory_manager.configure_compression(
+                max_context_tokens=run_config.max_context_tokens,
+                compression_llm=run_config.compression_llm,
+            )
             if llm is not None:
                 memory_manager.set_llm(llm)
 

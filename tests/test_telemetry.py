@@ -48,6 +48,12 @@ def test_setup_tracing_success_with_valid_endpoint(monkeypatch, tmp_path):
         def add_span_processor(self, processor):
             export_calls.append(("processor", type(processor).__name__))
 
+        def shutdown(self) -> None:
+            pass
+
+        def export(self, spans):
+            return 0
+
     monkeypatch.setattr("src.observability.tracing.OTLPSpanExporter", MockExporter)
     monkeypatch.setattr(
         "src.observability.tracing.trace.set_tracer_provider",
@@ -365,7 +371,11 @@ def test_start_db_span_truncates_query(monkeypatch):
     monkeypatch.setattr("src.observability.tracing.trace.get_tracer", lambda name: tracer)
 
     # Create a long query with potential PII
-    long_query = "SELECT password, api_key, secret FROM users WHERE id = 1"
+    # Standalone column names should NOT be scrubbed; key-value patterns SHOULD be
+    long_query = (
+        "SELECT password, api_key, secret FROM users "
+        "WHERE api_key = 'supersecret123' AND password = 'hunter2000'"
+    )
     with start_db_span(
         long_query,
         attributes={"db.rows_affected": 5},
@@ -378,13 +388,16 @@ def test_start_db_span_truncates_query(monkeypatch):
     # Truncation should happen for queries over 500 chars (long_query is shorter)
     # Secrets should be scrubbed - the _scrub_secrets function should replace them
     db_statement = span.attributes["db.statement"]
-    # Check that sensitive data patterns are replaced with REDACTED
-    assert "api_key" not in db_statement
-    assert "password" not in db_statement
-    assert "secret" not in db_statement
+    # Standalone column names remain intact
+    assert "password" in db_statement
+    assert "api_key" in db_statement
+    assert "secret" in db_statement
+    # Key-value patterns are scrubbed
+    assert "supersecret123" not in db_statement
+    assert "hunter2000" not in db_statement
     # Verify the scrubbed statement contains expected structure
     assert "SELECT" in db_statement
-    assert "FROM users WHERE id = 1" in db_statement
+    assert "FROM users" in db_statement
 
 
 def test_start_mcp_span(monkeypatch):

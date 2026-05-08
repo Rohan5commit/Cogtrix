@@ -116,21 +116,22 @@ def generate_summary(
     ]
 
     try:
-        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
-        # Python threads cannot be cancelled; shutdown(wait=False) lets the
-        # hung thread die in the background without blocking the caller.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        # Use an explicit pool (not `with`) so that shutdown(wait=False) in the
+        # timeout branch is not overridden by the context-manager __exit__, which
+        # always calls shutdown(wait=True) and would block on a hung LLM thread.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
             future = pool.submit(llm.invoke, prompt)
             try:
                 response = future.result(timeout=_SUMMARIZE_TIMEOUT_SECONDS)
             except concurrent.futures.TimeoutError:
-                future.cancel()
-                pool.shutdown(wait=False)
                 log.warning(
                     "generate_summary: LLM call timed out after %ds — returning existing summary",
                     _SUMMARIZE_TIMEOUT_SECONDS,
                 )
                 return existing_summary
+        finally:
+            pool.shutdown(wait=False)
         summary = (response.content or "").strip()
         if not summary:
             log.warning("Summarizer returned empty response")

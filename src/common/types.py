@@ -123,6 +123,11 @@ class SessionState:
         with self._lock:
             return frozenset(self.approvals)
 
+    def reset_approvals(self) -> None:
+        """Atomically clear all per-tool approvals."""
+        with self._lock:
+            self.approvals.clear()
+
     def reset_for_new_session(self) -> None:
         """Clear session-scoped state. Preserves no_confirm and tool catalogs.
 

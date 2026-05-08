@@ -386,6 +386,17 @@ def write_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for write_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
@@ -421,6 +432,17 @@ def append_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for append_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
@@ -541,8 +563,19 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
         new_str: Replacement string (may be empty to delete the match).
 
     Returns:
-        Success message or a descriptive error string.
+        Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for patch_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
@@ -556,33 +589,37 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
     if not resolved.is_file():
         return f"Error: Not a file: {path}"
 
-    try:
-        content = resolved.read_text(encoding="utf-8")
-    except PermissionError:
-        return f"Error: Permission denied reading: {path}"
-    except Exception as e:
-        return f"Error reading file: {e}"
+    lock = _get_append_lock(str(resolved))
+    with lock:
+        try:
+            content = resolved.read_text(encoding="utf-8")
+        except PermissionError:
+            return f"Error: Permission denied reading: {path}"
+        except Exception as e:
+            return f"Error reading file: {e}"
 
-    count = content.count(old_str)
-    if count == 0:
-        return f"Error: old_str not found in {path}. Check for exact whitespace and indentation."
-    if count > 1:
-        return (
-            f"Error: old_str found {count} times in {path} — ambiguous. "
-            "Add more surrounding context to make the match unique."
-        )
+        count = content.count(old_str)
+        if count == 0:
+            return (
+                f"Error: old_str not found in {path}. Check for exact whitespace and indentation."
+            )
+        if count > 1:
+            return (
+                f"Error: old_str found {count} times in {path} — ambiguous. "
+                "Add more surrounding context to make the match unique."
+            )
 
-    new_content = content.replace(old_str, new_str, 1)
+        new_content = content.replace(old_str, new_str, 1)
 
-    try:
-        from src.utils.atomic_write import atomic_write_json
+        try:
+            from src.utils.atomic_write import atomic_write_json
 
-        with atomic_write_json(resolved, encoding="utf-8") as f:
-            f.write(new_content)
-    except PermissionError:
-        return f"Error: Permission denied writing: {path}"
-    except Exception as e:
-        return f"Error writing file: {e}"
+            with atomic_write_json(resolved, encoding="utf-8") as f:
+                f.write(new_content)
+        except PermissionError:
+            return f"Error: Permission denied writing: {path}"
+        except Exception as e:
+            return f"Error writing file: {e}"
 
     old_lines = content.count("\n") + 1
     new_lines = new_content.count("\n") + 1

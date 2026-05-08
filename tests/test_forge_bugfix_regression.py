@@ -123,73 +123,53 @@ class TestPollIntervalModuleLevel:
 # ---------------------------------------------------------------------------
 
 
-class TestDoneMsgNoQueueFull:
-    """Behavioral regression tests for done-message queue handling."""
-
-    @staticmethod
-    async def _raise_timeout(coro: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ARG004
-        coro.close()
-        raise TimeoutError
-
-    @staticmethod
-    async def _raise_queue_full(coro: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ARG004
-        coro.close()
-        raise asyncio.QueueFull
+class TestDoneMsgBlockingPut:
+    """Behavioral regression tests for done-message queue handling (blocking put)."""
 
     @pytest.mark.asyncio
-    async def test_done_timeout_is_handled_without_crashing(self) -> None:
-        """When done put waits too long, TimeoutError is swallowed and turn finishes."""
+    async def test_done_message_delivered_with_blocking_put(self) -> None:
+        """Done message is enqueued via blocking put and turn completes normally."""
         from src.api.turn_runner import _run_message_turn_inner
 
-        session = _make_turn_runner_session(asyncio.Queue(maxsize=10))
+        queue = asyncio.Queue(maxsize=10)
+        session = _make_turn_runner_session(queue)
         ws_callback = SimpleNamespace(input_tokens=0, output_tokens=0, tool_call_count=0)
 
         with patch("src.orchestration.runner.run_agent", return_value="ok"):
             with patch("src.api.callbacks.WebSocketCallbackHandler", return_value=ws_callback):
-                with patch("src.api.turn_runner.asyncio.wait_for", side_effect=self._raise_timeout):
-                    await _run_message_turn_inner(session, "hello", "chat", None, None)
+                await _run_message_turn_inner(session, "hello", "chat", None, None)
 
         assert session.agent_state == "idle"
         assert session.active_confirmation_ui is None
+        # Verify done message was enqueued
+        assert any(item.get("type") == "done" for item in queue._queue)
 
     @pytest.mark.asyncio
-    async def test_done_put_does_not_swallow_queuefull(self) -> None:
-        """QueueFull raised from done put path must propagate (no dead catch)."""
+    async def test_done_message_blocks_until_space_available(self) -> None:
+        """Blocking put waits until queue space is available, then delivers."""
         from src.api.turn_runner import _run_message_turn_inner
 
-        session = _make_turn_runner_session(asyncio.Queue(maxsize=10))
-        ws_callback = SimpleNamespace(input_tokens=0, output_tokens=0, tool_call_count=0)
-
-        with patch("src.orchestration.runner.run_agent", return_value="ok"):
-            with patch("src.api.callbacks.WebSocketCallbackHandler", return_value=ws_callback):
-                with patch(
-                    "src.api.turn_runner.asyncio.wait_for", side_effect=self._raise_queue_full
-                ):
-                    with pytest.raises(asyncio.QueueFull):
-                        await _run_message_turn_inner(session, "hello", "chat", None, None)
-
-        assert session.active_confirmation_ui is None
-
-    @pytest.mark.asyncio
-    async def test_put_nowait_queuefull_sites_remain_non_fatal(self) -> None:
-        """A full ws queue should not crash put_nowait paths during the turn."""
-        from src.api.turn_runner import _run_message_turn_inner
-
-        full_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        full_queue = asyncio.Queue(maxsize=1)
         full_queue.put_nowait({"sentinel": True})
-
         session = _make_turn_runner_session(full_queue)
         ws_callback = SimpleNamespace(input_tokens=0, output_tokens=0, tool_call_count=0)
 
+        async def consumer() -> None:
+            """Simulate a consumer that frees up queue space."""
+            await asyncio.sleep(0.05)
+            full_queue.get_nowait()
+
         with patch("src.orchestration.runner.run_agent", return_value="ok"):
             with patch("src.api.callbacks.WebSocketCallbackHandler", return_value=ws_callback):
-                with patch("src.api.turn_runner.asyncio.wait_for", side_effect=self._raise_timeout):
-                    await _run_message_turn_inner(session, "hello", "chat", None, None)
+                await asyncio.gather(
+                    consumer(),
+                    _run_message_turn_inner(session, "hello", "chat", None, None),
+                )
 
         assert session.agent_state == "idle"
         assert session.active_confirmation_ui is None
-        assert full_queue.qsize() == 1
-        assert full_queue.get_nowait() == {"sentinel": True}
+        # The done message should now be in the queue
+        assert any(item.get("type") == "done" for item in full_queue._queue)
 
 
 # ---------------------------------------------------------------------------
