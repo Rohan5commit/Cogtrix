@@ -10,7 +10,6 @@ import shlex
 import signal
 import subprocess  # nosec B404
 import sys
-import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
