@@ -1012,12 +1012,21 @@ def test_strict_gate_fails_when_cost_ceiling_breached() -> None:
 # ── Eval temperature pinning (issue #1268, Path C item 2) ────────────────────
 
 
-def test_run_scenario_pins_agent_temperature_to_zero() -> None:
-    """Gate 2 evaluation must call the agent LLM with temperature=0.0.
+def test_run_scenario_does_not_pin_agent_temperature() -> None:
+    """Gate 2 evaluation must NOT pin the agent LLM temperature.
 
-    Default LangChain temperature is 0.7 which made DeepSeek-V3 occasionally
-    wrap up after the first tool call instead of batching all three; pinning
-    to 0.0 makes evaluations deterministic per (model, scenario, prompt).
+    PR #1276 pinned ``temperature=0.0`` to make Gate 2 deterministic for
+    issue #1268 (DeepSeek-V3 partial completion).  That pin was reverted
+    after CI runs against ``next`` showed DeepSeek-V3 routed through
+    OpenRouter falling into a deterministic empty-response dead-end on
+    procurement_supplier_registration: 60–80% empty-response rate at
+    T=0.0, 0% at the provider default.
+
+    The strict gate (``ci_gate2._final_passed``) catches real partial
+    completion regardless of temperature, so the temperature pin gave
+    no benefit while introducing a worse failure mode.  This test
+    pins the revert in place: a future change that re-introduces the
+    ``temperature=0.0`` pin will break it, prompting a re-evaluation.
     """
     from tests.evaluation.runner import (
         ModelConfig,
@@ -1049,9 +1058,10 @@ def test_run_scenario_pins_agent_temperature_to_zero() -> None:
         with patch("tests.evaluation.runner._build_llm", side_effect=fake_build_llm):
             run_scenario(scenario, model)
 
-    assert captured["temperature"] == 0.0, (
-        "run_scenario must pin temperature=0.0 for the agent LLM — non-deterministic "
-        "sampling caused issue #1268 (DeepSeek partial completion)"
+    # Either kwarg absent or explicitly None (provider default).
+    assert captured["temperature"] is None, (
+        "run_scenario must not pin temperature — pinning to 0.0 caused "
+        "DeepSeek-V3 empty-response dead-ends; provider default works."
     )
 
 

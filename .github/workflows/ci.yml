@@ -98,7 +98,14 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   test:
     name: Test (Python 3.13)
-    needs: [filter, quality, security, gate1]
+    # gate2 is in needs so the Python unit suite is skipped (not started)
+    # when the Gate 2 LLM smoke eval has failed.  The previous parallel
+    # arrangement let test run to completion regardless of Gate 2's
+    # outcome — wasting up to 15 min of CI capacity on every failed
+    # smoke run.  Trade-off: ~5–6 min slower happy path because test
+    # waits for gate2 to succeed; cheap compared to the wasted minutes
+    # on the failure path.
+    needs: [filter, quality, security, gate1, gate2]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -133,8 +140,11 @@ jobs:
   test-api:
     name: Test API integration (Python 3.13)
     # gate2 is in needs so the 40-min API integration suite never starts
-    # when the Gate 2 LLM smoke eval has already failed.  Active cancel
-    # in the gate2 job (steps below) handles the rarer in-flight case.
+    # when the Gate 2 LLM smoke eval has already failed — passive
+    # fail-fast.  Already-running siblings (test, docker) finish on
+    # their own; that's an acceptable cost given the active cancel
+    # alternative caused PR #1276's silent merge (cancelled vs failure
+    # status confusion).
     needs: [filter, test, gate2]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
@@ -216,12 +226,17 @@ jobs:
   gate2:
     name: Gate 2 — LLM smoke eval
     needs: [filter, gate1]
-    # actions:write is required so the cancel-on-failure step below can
-    # invoke the Actions API to abort sibling jobs (test, test-api,
-    # docker) that may already be running in parallel when Gate 2 fails.
-    permissions:
-      contents: read
-      actions: write
+    # No actions:write permission is needed.  This job used to call
+    # ``gh run cancel`` on failure to abort sibling jobs and save CI
+    # capacity, but that turned a real Gate 2 failure into
+    # conclusion=cancelled — a status GitHub treats inconsistently
+    # across the platform.  PR #1276 silently merged because of that.
+    # Now we let the job exit with conclusion=failure (default), which
+    # both branch protection and CI Summary aggregation handle
+    # uniformly.  Sibling fail-fast is preserved passively: test-api
+    # has needs: [filter, test, gate2] so it never starts after a Gate
+    # 2 failure.  A few parallel-job minutes (test, docker) may still
+    # burn — cheap on free CI compared to the cost of a silent merge.
     if: >
       needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
@@ -270,20 +285,6 @@ jobs:
 
       - name: Run Gate 2 smoke scenarios and log scores
         run: uv run python -m tests.evaluation.ci_gate2
-
-      - name: Cancel sibling jobs on Gate 2 failure
-        # Active cancel: when Gate 2 fails we don't want test, test-api,
-        # docker, or anything else still in flight to keep burning CI
-        # capacity.  Calls the Actions API to cancel the entire run.
-        # The dependency reordering above means test-api won't START
-        # after a Gate 2 failure; this step handles already-running
-        # siblings (test, docker).  No-op on the happy path.
-        if: failure()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "::notice::Gate 2 failed — cancelling workflow run to free CI capacity"
-          gh run cancel "${{ github.run_id }}" --repo "${{ github.repository }}"
 
   # ─────────────────────────────────────────────────────────────
   # 6. Live LLM tests — release branches and manual triggers only.
@@ -502,11 +503,19 @@ jobs:
 
           # Fail the summary if any non-skipped required job failed.
           # Skipped = no source changes = acceptable green for docs PRs.
+          #
+          # gate2 MUST be in this list.  Without it, a Gate 2 failure
+          # (which surfaces as result=cancelled because the gate2 job
+          # actively cancels the workflow on failure to free CI capacity)
+          # would leave CI Summary green and let the PR auto-merge with
+          # a broken LLM smoke run — the exact mode that allowed PR
+          # #1276's known Gate 2 failure to slip through.
           for result in \
             "${{ needs.quality.result }}" \
             "${{ needs.test.result }}" \
             "${{ needs.security.result }}" \
-            "${{ needs.gate1.result }}"; do
+            "${{ needs.gate1.result }}" \
+            "${{ needs.gate2.result }}"; do
             if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
               echo "::error::One or more required checks failed."
               exit 1

@@ -32,15 +32,16 @@ import yaml
 _MODELS_YAML = Path(__file__).parent / "models.yaml"
 _SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 
-# Agent LLM temperature for Gate 2 evaluation runs.  Pinned to 0.0 so a
-# given (model, scenario, prompt) produces the same trace every time —
-# this is standard practice for LLM evaluation harnesses.  At LangChain's
-# default (~0.7) DeepSeek-V3 occasionally chose to summarise after the
-# first tool call instead of batching all three required calls (issue
-# #1268), causing a single CI run to flake to score=0.50 / tools=1 while
-# every other run on the same code passed cleanly.  Pinning eliminates
-# that variance.  The judge LLM already runs at 0.0 in judge.py.
-_AGENT_TEMPERATURE = 0.0
+# Agent LLM temperature: NOT pinned.  We tried _AGENT_TEMPERATURE = 0.0 in
+# PR #1276 to make Gate 2 deterministic (#1268) but DeepSeek-V3 routed
+# through OpenRouter then deterministically falls into an empty-response
+# dead-end on certain prompts — measured 60–80% empty-response rate on
+# procurement_supplier_registration at T=0.0, dropping to 0% at the
+# provider default.  The strict gate (ci_gate2._final_passed) catches
+# real partial completion regardless of temperature, so we let the
+# provider default ride and rely on the empty-response retry for the
+# residual flake.  The judge LLM still runs at 0.0 in judge.py — that
+# scoring path has no equivalent dead-end.
 
 
 # ── Model config ─────────────────────────────────────────────────────────────
@@ -382,7 +383,7 @@ def run_scenario(
     tool_stubs = _build_stub_tools(all_tool_names, scenario.tool_descriptions)
 
     try:
-        llm = _build_llm(model, temperature=_AGENT_TEMPERATURE, active_key=active_key)
+        llm = _build_llm(model, active_key=active_key)
     except (OSError, ImportError) as exc:
         return EvalResult(
             scenario_id=scenario.id,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from tests.evaluation.ci_gate2 import run_gate2_smoke, score_result
 from tests.evaluation.runner import EvalResult, EvalScenario, ModelConfig
 
@@ -444,3 +446,127 @@ def test_try_run_with_key_retries_on_transient_error_in_result(monkeypatch) -> N
     assert result is not None
     assert result.passed is True
     assert any("RETRY" in line for line in logs), f"Expected RETRY log; logs={logs}"
+
+
+# ── Workflow guard: Gate 2 must block merge ──────────────────────────────────
+
+
+def test_ci_summary_gates_on_gate2_result() -> None:
+    """The CI Summary job (.github/workflows/ci.yml) must check
+    ``needs.gate2.result`` before allowing the workflow to pass.
+
+    Without this check, a Gate 2 failure surfaces as
+    ``conclusion=cancelled`` (because the gate2 job actively runs
+    ``gh run cancel`` to free CI capacity on failure) and the CI
+    Summary job can complete green — letting branch protection
+    auto-merge the PR despite a broken LLM smoke run.
+
+    This test guards the fix for the merge-block hole that allowed
+    PR #1276 to land with a known Gate 2 failure.  A future edit
+    that drops gate2 from the loop will make this test fail.
+    """
+    ci_yml = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+    text = ci_yml.read_text()
+
+    # The summary job must reference gate2's result inside the
+    # required-checks loop.  The loop body fails on either ``failure``
+    # or ``cancelled`` — both are the relevant signals for Gate 2.
+    assert "needs.gate2.result" in text, "ci.yml is missing any reference to needs.gate2.result"
+
+    # Locate the loop and assert gate2 is one of the iterated values.
+    # The exact pattern is a `for result in \` block with one
+    # "${{ needs.<name>.result }}" entry per line, ending in a check
+    # for failure/cancelled.
+    loop_start = text.find("for result in")
+    assert loop_start != -1, "CI Summary required-checks loop not found in ci.yml"
+    loop_end = text.find("done", loop_start)
+    assert loop_end != -1, "CI Summary loop has no terminator"
+    loop_body = text[loop_start:loop_end]
+    assert "needs.gate2.result" in loop_body, (
+        "Gate 2 result must be inside the required-checks loop, not just "
+        "the summary table.  Without this, a cancelled Gate 2 lets the PR "
+        "auto-merge.  See PR #1276 — the bug this guard prevents."
+    )
+    # Belt-and-braces: the failure/cancelled check must still be present.
+    assert (
+        "failure" in loop_body and "cancelled" in loop_body
+    ), "CI Summary loop must fail on either 'failure' or 'cancelled' status"
+
+
+def test_gate2_job_does_not_self_cancel_workflow() -> None:
+    """The gate2 job must NOT call ``gh run cancel`` on failure.
+
+    Layer B of the merge-block defenses: a self-cancel turns Gate 2's
+    own status into ``conclusion=cancelled`` instead of ``failure``.
+    GitHub treats those two inconsistently across branch protection
+    and CI Summary aggregation paths, which is the surface PR #1276
+    exploited to merge silently.  Letting the job exit with a clean
+    ``failure`` makes the merge-block uniform: both branch protection
+    (Layer A) and CI Summary (the loop test above) handle it.
+
+    Sibling fail-fast is still preserved through the ``needs:`` chain
+    on test-api (which lists gate2 as a dependency) — that's passive,
+    consistent, and doesn't require the actions:write permission.
+
+    A future edit that re-introduces ``gh run cancel`` on the gate2
+    job will fail this test and prompt a re-evaluation.
+    """
+    import yaml
+
+    ci_yml = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+    workflow = yaml.safe_load(ci_yml.read_text())
+
+    gate2 = workflow.get("jobs", {}).get("gate2")
+    assert gate2 is not None, "ci.yml has no jobs.gate2 — workflow refactor broke this test"
+
+    # No step in the gate2 job may invoke `gh run cancel`.
+    for step in gate2.get("steps", []):
+        run = step.get("run", "") or ""
+        assert "gh run cancel" not in run, (
+            f"gate2 step {step.get('name')!r} runs `gh run cancel`, which "
+            "would surface a Gate 2 failure as conclusion=cancelled instead "
+            "of failure — the same status confusion that allowed PR #1276 "
+            "to silently merge.  Remove the active cancel; passive "
+            "fail-fast via test-api's needs: chain is sufficient."
+        )
+
+    # The actions:write permission was added solely for the cancel call;
+    # without that step, gate2 should not need it.  Detecting it here
+    # locks in the principle of least privilege for this job.
+    permissions = gate2.get("permissions", {})
+    assert permissions.get("actions") != "write", (
+        "gate2 has actions:write permission but no step that needs it — "
+        "the cancel-on-failure step that justified it has been removed.  "
+        "Drop the permission to stay at least-privilege."
+    )
+
+
+def test_test_job_depends_on_gate2() -> None:
+    """The Python unit-test job must wait for Gate 2 to succeed.
+
+    Without this dependency, ``test`` runs in parallel with ``gate2``
+    and burns up to 15 min of CI minutes on every failed smoke run.
+    Making ``test`` depend on ``gate2`` causes test to be skipped
+    (never started) when Gate 2 fails — saving the wasted minutes
+    at the cost of ~5–6 min slower happy path.
+
+    A future edit that drops gate2 from test's needs (returning to
+    parallel execution) will fail this guard and prompt a re-eval.
+    """
+    import yaml
+
+    ci_yml = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+    workflow = yaml.safe_load(ci_yml.read_text())
+
+    test_job = workflow.get("jobs", {}).get("test")
+    assert test_job is not None, "ci.yml has no jobs.test — workflow refactor broke this test"
+
+    needs = test_job.get("needs", [])
+    # ``needs`` may be a single string or a list — normalise to list.
+    if isinstance(needs, str):
+        needs = [needs]
+    assert "gate2" in needs, (
+        f"jobs.test.needs is {needs!r} — gate2 must be in this list so "
+        "the unit suite is skipped when Gate 2 fails.  See PR #1277 / the "
+        "May 2026 silent merge for why parallel execution was abandoned."
+    )
