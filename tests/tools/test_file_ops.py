@@ -349,7 +349,7 @@ class TestGetAppendLock:
                 _append_locks[k].ref_count = 0
 
 
-class TestPatchFile:
+class TestPatchFileConcurrency:
     """patch_file correctness and concurrency safety."""
 
     def test_patches_existing_file(self, tmp_cwd: Path) -> None:
