@@ -153,19 +153,6 @@ def execute_shell_command(
             return f"Error: Working directory does not exist: {resolved}"
         cwd = str(resolved)
 
-    # Build a safe, minimal environment for subprocess calls.
-    # This prevents API keys and other secrets from leaking to shell commands.
-    # Note: The HOME variable defaults to /tmp because it is a standard secure
-    # default for shell operations that do not require a specific home directory.
-    def _get_safe_env() -> dict[str, str]:
-        safe_env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": os.environ.get("HOME", tempfile.gettempdir()),
-            "TERM": os.environ.get("TERM", "dumb"),
-            "LANG": os.environ.get("LANG", "C.UTF-8"),
-        }
-        return safe_env
-
     try:
         # Detect shell metacharacters that require a real shell to interpret
         # (pipes, redirects, chaining, subshells, globs, env vars, etc.)
@@ -173,8 +160,6 @@ def execute_shell_command(
         needs_shell = any(ch in command for ch in _shell_meta) or bool(
             re.search(r"\{[^}]*,[^}]*\}", command)
         )
-
-        safe_env = _get_safe_env()
 
         if needs_shell:
             # Use shell=True so pipes, redirects, etc. work correctly.
@@ -187,7 +172,6 @@ def execute_shell_command(
                 cwd=cwd,
                 shell=True,  # nosec B602
                 start_new_session=True,
-                env=safe_env,
             )
         else:
             # Simple command — use shlex.split for cleaner execution
@@ -202,7 +186,6 @@ def execute_shell_command(
                 text=True,
                 cwd=cwd,
                 start_new_session=True,
-                env=safe_env,
             )
 
         try:
