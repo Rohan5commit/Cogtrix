@@ -137,7 +137,7 @@ class TestCreateSafeToolWrapper:
         assert isinstance(_get_confirmation_lock(), type(threading.Lock()))
 
     def test_approved_session_adds_to_approvals(self):
-        """Choosing 'a' adds the tool name to approvals."""
+        """Choosing 'a' adds the tool name to session_state.approvals."""
         tool = self._make_tool()
         reg = self._make_registry(confirms=True)
         ss = SessionState()
@@ -147,7 +147,7 @@ class TestCreateSafeToolWrapper:
             tool, "test_tool", reg, approvals, session_state=ss, ui=ui
         )
         wrapped.invoke({})
-        assert "test_tool" in approvals
+        assert "test_tool" in ss.approvals
 
     def test_cancelled_raises_user_cancelled_run(self):
         """Choosing 'c' raises UserCancelledRun."""
@@ -592,7 +592,7 @@ class TestConfirmationLockScope:
             t.join()
 
         assert not errors
-        assert "test_tool" in approvals
+        assert "test_tool" in ss.approvals
         assert ss.deny_all is False
 
     def test_second_thread_skips_prompt_after_first_approves(self):
@@ -622,7 +622,7 @@ class TestConfirmationLockScope:
         # Thread A runs to completion
         run()
         assert prompt_count == 1
-        assert "test_tool" in approvals
+        assert "test_tool" in ss.approvals
 
         # Thread B starts after A has fully added to approvals
         t2 = threading.Thread(target=run)
