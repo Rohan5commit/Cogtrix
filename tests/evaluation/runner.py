@@ -32,6 +32,16 @@ import yaml
 _MODELS_YAML = Path(__file__).parent / "models.yaml"
 _SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 
+# Agent LLM temperature for Gate 2 evaluation runs.  Pinned to 0.0 so a
+# given (model, scenario, prompt) produces the same trace every time —
+# this is standard practice for LLM evaluation harnesses.  At LangChain's
+# default (~0.7) DeepSeek-V3 occasionally chose to summarise after the
+# first tool call instead of batching all three required calls (issue
+# #1268), causing a single CI run to flake to score=0.50 / tools=1 while
+# every other run on the same code passed cleanly.  Pinning eliminates
+# that variance.  The judge LLM already runs at 0.0 in judge.py.
+_AGENT_TEMPERATURE = 0.0
+
 
 # ── Model config ─────────────────────────────────────────────────────────────
 
@@ -372,7 +382,7 @@ def run_scenario(
     tool_stubs = _build_stub_tools(all_tool_names, scenario.tool_descriptions)
 
     try:
-        llm = _build_llm(model, active_key=active_key)
+        llm = _build_llm(model, temperature=_AGENT_TEMPERATURE, active_key=active_key)
     except (OSError, ImportError) as exc:
         return EvalResult(
             scenario_id=scenario.id,
