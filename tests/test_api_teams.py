@@ -205,6 +205,26 @@ class TestTeamRepository:
 
         asyncio.run(_run())
 
+    def test_db_constraint_blocks_duplicate_team_name(self, sf):
+        """DB-level unique constraint on (org_id, name) catches races."""
+        from sqlalchemy.exc import IntegrityError
+
+        org_id, _ = self._seed(sf)
+
+        async def _run():
+            async with sf() as session:
+                repo = TeamRepository(session)
+                await repo.create(team_id=_uid(), org_id=org_id, name="Race Team")
+                await session.commit()
+
+            with pytest.raises(IntegrityError):
+                async with sf() as session:
+                    repo = TeamRepository(session)
+                    await repo.create(team_id=_uid(), org_id=org_id, name="Race Team")
+                    await session.commit()
+
+        asyncio.run(_run())
+
 
 # ---------------------------------------------------------------------------
 # API integration tests
@@ -299,6 +319,18 @@ class TestTeamAPI:
         client.post("/api/v1/teams", json={"name": "Dup Team"}, headers=_admin_header(admin_id))
         r = client.post("/api/v1/teams", json={"name": "Dup Team"}, headers=_admin_header(admin_id))
         assert r.status_code == 409
+
+    def test_create_team_db_integrity_error_returns_409(self, team_setup):
+        """If DB constraint fires despite app check, route returns 409."""
+        client, _, admin_id, __ = team_setup
+        client.post("/api/v1/teams", json={"name": "DB Race"}, headers=_admin_header(admin_id))
+
+        with patch("src.api.routes.teams.TeamRepository.get_by_name_and_org", return_value=None):
+            r = client.post(
+                "/api/v1/teams", json={"name": "DB Race"}, headers=_admin_header(admin_id)
+            )
+            assert r.status_code == 409
+            assert "already exists" in r.json()["error"]["message"]
 
     def test_get_team(self, team_setup):
         client, _, admin_id, __ = team_setup
