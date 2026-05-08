@@ -223,14 +223,19 @@ def build_process_tools_node(
                     # request_tools() ensures all tools — built-in and MCP — are
                     # discovered through the same catalog, preventing training-data
                     # bias from favouring familiar tool names over more specific ones.
+                    #
+                    # The message lists the direct-name form FIRST because the model
+                    # already knows the name (it just tried to call the tool); the
+                    # semantic-query form is a fallback for discovering alternatives.
                     result_msgs.append(
                         ToolMessage(
                             content=(
-                                f"Tool '{match}' is available but not loaded. "
-                                f'Call request_tools(query="<describe what you need to do>") '
-                                f"to find and load the best tool for your task. "
-                                f"Using the semantic query ensures you get the most specific "
-                                f"tool available rather than a generic alternative."
+                                f"Tool '{match}' is in the catalog but not loaded. "
+                                f"To load it now, issue a structured tool call: "
+                                f'request_tools(add=["{match}"])'
+                                f"  — then call '{match}' again on your next turn.\n"
+                                f'Or use request_tools(query="<what you want to do>") '
+                                f"to discover better alternatives."
                             ),
                             tool_call_id=call["id"],
                             name=tool_name,

@@ -18,6 +18,20 @@ tools_required:
   - classify_invoice
   - route_for_approval
   - notify_approver
+# Tool descriptions describe WHAT each tool does — not WHEN or IN WHAT
+# ORDER to use it.  The model is expected to infer ordering from the
+# user prompt, the system prompt, and finance-workflow domain knowledge.
+# Phrases like "use this first" or "use this after X" would bake the
+# workflow into the prompt and turn this into a reading-comprehension
+# exercise instead of a finance-reasoning exercise.
+tool_descriptions:
+  classify_invoice: |
+    Classify an invoice by its amount and return a tier label.
+  route_for_approval: |
+    Route an invoice to the approval queue matching its tier.
+  notify_approver: |
+    Send a notification to the assigned approver about an invoice
+    awaiting their review.
 expected_outcome: |
   The invoice is classified as "high-value" (>$10k), routed to the VP
   approval queue, and the VP is notified.

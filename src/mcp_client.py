@@ -873,10 +873,15 @@ class MCPManager:
                     log.info("MCP: connected to server '%s' after %d retries", cfg.name, attempt)
                 return cfg.name, conn
             except Exception as exc:
-                # ExceptionGroup (TaskGroup) hides the real cause in __exceptions__
+                # ExceptionGroup (TaskGroup) hides the real cause in __exceptions__.
+                # Walk down to the deepest non-group exception so the log shows the
+                # actual error (e.g. FileNotFoundError) rather than the wrapper.
                 cause: BaseException = exc
-                if hasattr(exc, "__exceptions__") and exc.__exceptions__:  # type: ignore[union-attr]
-                    cause = exc.__exceptions__[0]  # type: ignore[union-attr]
+                while (
+                    hasattr(cause, "__exceptions__")
+                    and cause.__exceptions__  # type: ignore[union-attr]
+                ):
+                    cause = cause.__exceptions__[0]  # type: ignore[union-attr]
 
                 # Explicitly close the failed connection within this task so
                 # anyio cancel scopes are exited in the correct task context (#403).
@@ -885,22 +890,34 @@ class MCPManager:
                 except Exception as close_exc:
                     log.debug("MCP: cleanup after failed connect for '%s': %s", cfg.name, close_exc)
 
-                # ValueError means bad config — retrying won't help.
-                if isinstance(exc, ValueError):
+                # Classify fail-fast causes: missing executable, bad config —
+                # retrying won't help and we shouldn't keep banging on it.
+                fail_fast = isinstance(exc, ValueError) or isinstance(
+                    cause, FileNotFoundError | PermissionError
+                )
+
+                if fail_fast:
                     log.warning(
-                        "MCP: failed to connect to server '%s': %s",
+                        "MCP: server '%s' will not be available: %s: %s",
                         cfg.name,
+                        type(cause).__name__,
                         cause,
-                        exc_info=True,
+                    )
+                    # Stash the traceback at debug level for forensic use.
+                    log.debug(
+                        "MCP: full traceback for server '%s' connect failure",
+                        cfg.name,
+                        exc_info=(type(exc), exc, exc.__traceback__),
                     )
                     break
 
                 if attempt < _STARTUP_MAX_RETRIES:
                     delay = _STARTUP_RETRY_DELAYS[attempt]
                     log.warning(
-                        "MCP: failed to connect to server '%s': %s "
+                        "MCP: failed to connect to server '%s': %s: %s "
                         "— retrying in %.0fs (attempt %d/%d)",
                         cfg.name,
+                        type(cause).__name__,
                         cause,
                         delay,
                         attempt + 1,
@@ -908,12 +925,18 @@ class MCPManager:
                     )
                     await asyncio.sleep(delay)
                 else:
+                    # On final failure: one-line warning, traceback at debug.
                     log.warning(
-                        "MCP: failed to connect to server '%s' after %d attempts: %s",
+                        "MCP: server '%s' unavailable after %d attempts: %s: %s",
                         cfg.name,
                         _STARTUP_MAX_RETRIES + 1,
+                        type(cause).__name__,
                         cause,
-                        exc_info=True,
+                    )
+                    log.debug(
+                        "MCP: full traceback for server '%s' final failure",
+                        cfg.name,
+                        exc_info=(type(exc), exc, exc.__traceback__),
                     )
 
         return cfg.name, None

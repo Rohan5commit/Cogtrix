@@ -97,7 +97,7 @@ def _responses_for_scenario(scenario: Any) -> list[AIMessage]:
 
 
 def test_all_scenarios_loaded() -> None:
-    """The 5 Finance/Procurement Gate 2 YAMLs are discoverable."""
+    """All Gate 2 scenario YAMLs across every domain folder are discoverable."""
     scenarios = load_all_scenarios()
     ids = {s.id for s in scenarios}
     assert ids == {
@@ -106,6 +106,7 @@ def test_all_scenarios_loaded() -> None:
         "procurement_three_quote_comparison",
         "finance_invoice_approval_workflow",
         "finance_budget_variance_report",
+        "regression_recovery_synthesis_no_meta_analysis",
     }
 
 
@@ -252,6 +253,157 @@ def test_check_success_criteria_searches_tool_calls() -> None:
     assert (
         _check_success_criteria_failed(["not_contains: Acme Supplies"], final_text, messages)
         is True
+    )
+
+
+def test_build_stub_tools_default_description_describes_operation() -> None:
+    """Default stub descriptions name the operation the tool performs but
+    do NOT instruct the model when or in what order to call them.
+
+    Test-integrity requirement: tool descriptions in evaluation scenarios
+    must describe WHAT the tool does, not script the agent's workflow.
+    A description that says "use this first" or "you must call this"
+    turns a finance-reasoning evaluation into a reading-comprehension
+    one — see the discussion that landed this commit.
+    """
+    from tests.evaluation.runner import _build_stub_tools
+
+    tools = _build_stub_tools(["classify_invoice"])
+    description = tools["classify_invoice"].description.lower()
+    # Names the operation, not just a placeholder.
+    assert "classify invoice" in description
+    # Must NOT script the workflow.
+    forbidden = ["use this first", "use this after", "must invoke", "must call", "do not answer"]
+    for phrase in forbidden:
+        assert phrase not in description, f"Default description leaks workflow guidance: {phrase!r}"
+
+
+def test_build_stub_tools_honours_per_tool_descriptions() -> None:
+    """When a scenario provides tool_descriptions, those override the default."""
+    from tests.evaluation.runner import _build_stub_tools
+
+    tools = _build_stub_tools(
+        ["x_tool"],
+        descriptions={"x_tool": "Custom description for X."},
+    )
+    assert tools["x_tool"].description == "Custom description for X."
+
+
+def test_scenario_tool_descriptions_do_not_script_workflow() -> None:
+    """No scenario's tool_descriptions may bake workflow ordering into the
+    tool description.  Phrases like "use this first", "use this after X",
+    or "you must call this tool" turn a reasoning evaluation into a
+    reading-comprehension one — the model just needs to read instructions
+    rather than plan.
+
+    This guard fires across every scenario so future YAMLs stay honest.
+    """
+    from tests.evaluation.runner import load_all_scenarios
+
+    forbidden_phrases = [
+        "use this first",
+        "use this last",
+        "use this after",
+        "use this before",
+        "you must invoke",
+        "you must call",
+        "must invoke this tool",
+        "must call this tool",
+        "do not answer in prose",
+    ]
+    offences: list[str] = []
+    for scenario in load_all_scenarios():
+        for tool_name, description in (scenario.tool_descriptions or {}).items():
+            lower = description.lower()
+            for phrase in forbidden_phrases:
+                if phrase in lower:
+                    offences.append(f"{scenario.id}::{tool_name} contains forbidden {phrase!r}")
+    assert not offences, "Scenario tool_descriptions leak workflow guidance:\n  " + "\n  ".join(
+        offences
+    )
+
+
+def test_eval_scenario_supports_tool_descriptions_field() -> None:
+    """tool_descriptions YAML field is loaded into EvalScenario and forwarded."""
+    import tempfile
+    import textwrap
+    from pathlib import Path
+
+    from tests.evaluation.runner import load_scenario
+
+    yaml_text = textwrap.dedent("""\
+        id: test_scenario
+        domain: test
+        title: t
+        description: d
+        user_prompt: p
+        system_prompt: s
+        tools_required: [foo]
+        expected_outcome: e
+        success_criteria: ["contains: foo"]
+        tool_descriptions:
+          foo: "Concrete description for foo."
+        """)
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as fp:
+        fp.write(yaml_text)
+        fp_path = Path(fp.name)
+
+    try:
+        scenario = load_scenario(fp_path)
+        assert scenario.tool_descriptions == {"foo": "Concrete description for foo."}
+    finally:
+        fp_path.unlink()
+
+
+def test_response_only_predicates_ignore_tool_call_args() -> None:
+    """``response_not_contains:`` and ``response_contains:`` restrict matching
+    to the user-visible reply, ignoring tool-call args.
+
+    Without this, a regression test asserting "no <tool_call> XML in the
+    user reply" would falsely fire whenever a tool's input legitimately
+    contained the same string (e.g. an instruction to write XML).
+    """
+    from tests.evaluation.runner import _check_success_criteria_failed
+
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "write_file",
+                    # Tool arg legitimately contains the string we want to
+                    # forbid in the user-facing reply.
+                    "args": {"content": "<tool_call>example</tool_call>"},
+                    "id": "call_1",
+                }
+            ],
+        ),
+        AIMessage(content="Mattermost supports OAuth 2.0 and bot accounts."),
+    ]
+    final_text = "Mattermost supports OAuth 2.0 and bot accounts."
+
+    # response_not_contains must NOT see the tool arg — only the reply.
+    assert (
+        _check_success_criteria_failed(["response_not_contains: <tool_call>"], final_text, messages)
+        is False
+    )
+
+    # If the same string DOES appear in the reply, it must trigger.
+    final_text_with_xml = "Here is the answer. <tool_call>x</tool_call>"
+    assert (
+        _check_success_criteria_failed(
+            ["response_not_contains: <tool_call>"], final_text_with_xml, messages
+        )
+        is True
+    )
+
+    # response_contains must match against the reply only.
+    assert (
+        _check_success_criteria_failed(["response_contains: oauth"], final_text, messages) is False
+    )
+    # A keyword that's only in the tool args, not the reply, must fail.
+    assert (
+        _check_success_criteria_failed(["response_contains: example"], final_text, messages) is True
     )
 
 

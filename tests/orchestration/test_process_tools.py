@@ -179,7 +179,11 @@ class TestProcessToolsUnknownToolHandling:
         msgs = result["messages"]
         assert len(msgs) == 1
         assert isinstance(msgs[0], ToolMessage)
-        assert "available but not loaded" in msgs[0].content
+        # Updated message: "in the catalog but not loaded" + advertises
+        # the direct add= form first (with the actual tool name) before
+        # the semantic query form.
+        assert "in the catalog but not loaded" in msgs[0].content
+        assert 'request_tools(add=["web_search"])' in msgs[0].content
 
 
 class TestProcessToolsBudgetAndErrorHandling:
