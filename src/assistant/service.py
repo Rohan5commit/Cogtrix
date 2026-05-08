@@ -510,14 +510,24 @@ class AssistantService:
             # resolve() returns /etc/passwd, and is_relative_to() correctly rejects it.
             # The check is atomic with resolve() - no additional TOCTOU window.
             path = Path(prompt_file).expanduser().resolve()
+            cwd = Path.cwd().resolve()
 
+            # Always enforce path containment to prevent symlinks from pointing
+            # outside allowed directories, even when data_dir is None.
             if data_dir is not None:
-                cwd = Path.cwd().resolve()
                 resolved_data_dir = Path(data_dir).resolve()
                 # After resolving symlinks, verify the final path is within allowed dirs
                 if not (path.is_relative_to(cwd) or path.is_relative_to(resolved_data_dir)):
                     log.warning(
                         "system_prompt_file %s is outside allowed directories, skipping", path
+                    )
+                    return _ASSISTANT_SYSTEM_PROMPT
+            else:
+                # When data_dir is None, only allow paths relative to cwd
+                if not path.is_relative_to(cwd):
+                    log.warning(
+                        "system_prompt_file %s is outside allowed directories (data_dir=None), skipping",
+                        path,
                     )
                     return _ASSISTANT_SYSTEM_PROMPT
 
