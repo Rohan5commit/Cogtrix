@@ -48,6 +48,12 @@ def test_setup_tracing_success_with_valid_endpoint(monkeypatch, tmp_path):
         def add_span_processor(self, processor):
             export_calls.append(("processor", type(processor).__name__))
 
+        def shutdown(self) -> None:
+            pass
+
+        def export(self, spans):
+            return 0
+
     monkeypatch.setattr("src.observability.tracing.OTLPSpanExporter", MockExporter)
     monkeypatch.setattr(
         "src.observability.tracing.trace.set_tracer_provider",
