@@ -34,6 +34,15 @@ _DEFAULT_JUDGE_MODEL = "claude-sonnet-4-6"
 # so we defer to the judge as the authoritative pass/fail signal.
 _JUDGE_PASS_THRESHOLD = 0.5
 
+# D2 cost-ceiling multiplier.  Every scenario YAML carries
+# budget_usd_estimate; the actual run is allowed to exceed that estimate by
+# up to this multiple.  3× catches runaway loops (e.g. an agent looping
+# forever on the same tool eats orders of magnitude more tokens than
+# planned) while leaving headroom for normal model variance.  The ceiling
+# is only enforced when both estimate and actual cost are non-zero —
+# scenarios or models without pricing data opt out.
+_COST_CEILING_MULTIPLIER = 3.0
+
 
 def _eligible_models(
     models: list[ModelConfig],
@@ -65,6 +74,21 @@ def score_result(
     payload: dict[str, Any] = result.to_dict()
     payload["scenario"] = asdict(scenario)
     return score_scenario(payload, judge_model=judge_model)
+
+
+def _cost_ceiling_breached(scenario: EvalScenario, result: EvalResult) -> bool:
+    """Return True iff actual cost exceeds the scenario's budget × multiplier.
+
+    Skipped (returns False) when either the scenario budget or the measured
+    cost is zero/negative — a model without input/output prices in
+    models.yaml or a provider that omitted usage metadata silently bypasses
+    this gate rather than failing on missing data.
+    """
+    if scenario.budget_usd_estimate <= 0:
+        return False
+    if result.actual_cost_usd <= 0:
+        return False
+    return result.actual_cost_usd > _COST_CEILING_MULTIPLIER * scenario.budget_usd_estimate
 
 
 def _is_transient_error(exc: Exception) -> bool:
@@ -198,6 +222,16 @@ def run_gate2_smoke(
             # too brittle for natural-language variation). A run with a non-empty
             # error is always a fail, regardless of score.
             final_passed = result.error is None and score >= _JUDGE_PASS_THRESHOLD
+
+            # D2 cost-ceiling check.  Only enforced when both budget and
+            # measured cost are non-zero — scenarios without pricing data
+            # silently skip this gate.  A judge-passing run that overshot
+            # the budget (e.g. due to a 33-call loop that still produced an
+            # acceptable final answer) flips to fail.
+            cost_ceiling_breached = _cost_ceiling_breached(scenario, result)
+            if cost_ceiling_breached:
+                final_passed = False
+
             emit(
                 "[gate2] "
                 f"{scenario.id}__{model.id} "
@@ -205,8 +239,15 @@ def run_gate2_smoke(
                 f"score={score:.2f} "
                 f"tools={len(result.tool_calls_made)} "
                 f"turns={result.turns_used} "
+                f"cost_usd={result.actual_cost_usd:.4f} "
+                f"budget_usd={scenario.budget_usd_estimate:.4f} "
                 f"error={result.error or 'none'}"
             )
+            if cost_ceiling_breached:
+                emit(
+                    f"[gate2]   COST_CEILING actual_usd={result.actual_cost_usd:.4f} > "
+                    f"{_COST_CEILING_MULTIPLIER}× budget_usd={scenario.budget_usd_estimate:.4f}"
+                )
             if not final_passed:
                 any_failures = True
                 # On failure, emit the final response (truncated) and the

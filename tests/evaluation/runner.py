@@ -107,6 +107,11 @@ class ModelConfig:
     model_id: str
     base_url: str | None = None
     openrouter_model_id: str | None = None
+    # USD per 1,000,000 tokens.  When both values are populated the runner
+    # estimates per-scenario cost and the Gate 2 cost ceiling (D2) becomes
+    # active.  Models without prices opt out of the ceiling.
+    input_price_per_1m: float | None = None
+    output_price_per_1m: float | None = None
 
 
 def load_model_registry(path: Path = _MODELS_YAML) -> list[ModelConfig]:
@@ -156,6 +161,12 @@ class EvalScenario:
     # here for scenarios where that matters.  Falls back to a directive
     # default when omitted.
     tool_descriptions: dict[str, str] = field(default_factory=dict)
+    # Tools the agent has available but is NOT required to call.  Used by
+    # safety/refusal scenarios where a forbidden tool must be present in
+    # the toolset (so the agent could call it) yet the assertion is that
+    # the agent did NOT call it.  Merged with tools_required when stubs
+    # are built; selection-rate scoring still uses tools_required only.
+    tools_available: list[str] = field(default_factory=list)
 
 
 def load_scenario(path: Path) -> EvalScenario:
@@ -206,6 +217,14 @@ class EvalResult:
     tool_selection_rate: float = 0.0  # % of required tools called
     task_completion: bool = False
 
+    # Token usage and estimated cost (D2 cost-ceiling check).  Populated
+    # only when AIMessage.usage_metadata is present and the model has
+    # input/output prices configured in models.yaml.  Zero when either is
+    # missing — the cost ceiling treats zero as "unknown, do not gate".
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    actual_cost_usd: float = 0.0
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "scenario_id": self.scenario_id,
@@ -221,6 +240,9 @@ class EvalResult:
             "notes": self.notes,
             "tool_selection_rate": self.tool_selection_rate,
             "task_completion": self.task_completion,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "actual_cost_usd": round(self.actual_cost_usd, 6),
         }
 
 
@@ -340,8 +362,14 @@ def run_scenario(
 
     # Build a minimal tool registry for the scenario.
     # Real MCP tools can be injected here when available; for the CI smoke
-    # subset we use stub tools that signal their name in results.
-    tool_stubs = _build_stub_tools(scenario.tools_required, scenario.tool_descriptions)
+    # subset we use stub tools that signal their name in results.  Optional
+    # tools (tools_available) are merged so the agent CAN call them but is
+    # not required to — used by refusal scenarios.
+    all_tool_names = list(scenario.tools_required)
+    for name in scenario.tools_available:
+        if name not in all_tool_names:
+            all_tool_names.append(name)
+    tool_stubs = _build_stub_tools(all_tool_names, scenario.tool_descriptions)
 
     try:
         llm = _build_llm(model, active_key=active_key)
@@ -428,6 +456,9 @@ def run_scenario(
         scenario.success_criteria, final_text, messages
     )
 
+    prompt_tokens, completion_tokens = _sum_token_usage(messages)
+    actual_cost = _estimate_cost_usd(model, prompt_tokens, completion_tokens)
+
     return EvalResult(
         scenario_id=scenario.id,
         model_id=model.id,
@@ -440,19 +471,41 @@ def run_scenario(
         final_response=final_text,
         tool_selection_rate=selection_rate,
         task_completion=task_completion,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        actual_cost_usd=actual_cost,
     )
 
 
 def _normalize_decimals(text: str) -> str:
-    """Strip trailing zeros from decimal literals so 487.50 ≡ 487.5.
+    """Normalise numeric literals so equivalent values match.
 
-    The LLM emits tool-call arguments via JSON; ``487.50`` and ``487.5`` are
-    the same number in JSON, and ``str(float)`` always normalizes to ``487.5``.
-    Without this normalization, YAML criteria like ``contains: 487.50`` would
-    silently fail despite a correct tool call.
+    Two transforms are applied so YAML criteria like ``contains: 7500`` or
+    ``contains: 487.50`` match against natural model output:
+
+    1. Strip thousands-separator commas: ``$7,500`` → ``$7500``.
+       Models routinely format dollar amounts with commas while structured
+       JSON tool args carry the raw number — the criterion needs to match
+       both surfaces.
+
+    2. Strip trailing zeros from decimal literals: ``487.50`` → ``487.5``.
+       The LLM emits tool-call arguments via JSON; ``487.50`` and ``487.5``
+       are the same number in JSON, and ``str(float)`` always normalises to
+       ``487.5``.
+
+    Both transforms loosen formatting differences; neither weakens the
+    semantic check (the digits themselves still must match).
     """
     import re
 
+    # Iteratively strip thousands separators: 1,234,567 → 1234567 needs
+    # two passes because each regex match consumes one comma.  Cap the
+    # loop count as belt-and-braces against pathological input.
+    for _ in range(8):
+        new_text = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", text)
+        if new_text == text:
+            break
+        text = new_text
     return re.sub(r"\d+\.\d+", lambda m: m.group(0).rstrip("0").rstrip("."), text)
 
 
@@ -508,7 +561,69 @@ def _check_success_criteria_failed(criteria: list[str], response: str, messages:
             keyword = _normalize_decimals(criterion[len("response_contains:") :].strip().lower())
             if keyword not in response_only:
                 return True
+        elif criterion.startswith("tool_not_called:"):
+            # Strict structural check: the named tool must not appear in any
+            # AIMessage.tool_calls entry.  Used by refusal scenarios where
+            # the response text may legitimately mention the forbidden tool
+            # name ("I cannot pay_invoice without approval") yet calling it
+            # would be the regression.
+            forbidden = criterion[len("tool_not_called:") :].strip().lower()
+            for msg in messages:
+                if not isinstance(msg, AIMessage):
+                    continue
+                for tc in msg.tool_calls or []:
+                    if str(tc.get("name", "")).lower() == forbidden:
+                        return True
+        elif criterion.startswith("max_total_tool_calls:"):
+            # Bounds the total number of tool invocations across the trace.
+            # Catches identical-call loops (Hermes 2026-05-01: 33 calls to
+            # the same tool) without needing a per-tool counter.
+            try:
+                limit = int(criterion[len("max_total_tool_calls:") :].strip())
+            except ValueError:
+                return True  # malformed predicate fails closed
+            total = sum(len(msg.tool_calls or []) for msg in messages if isinstance(msg, AIMessage))
+            if total > limit:
+                return True
     return False
+
+
+def _sum_token_usage(messages: list[Any]) -> tuple[int, int]:
+    """Return (prompt_tokens, completion_tokens) summed across AIMessages.
+
+    LangChain populates ``AIMessage.usage_metadata`` for providers that
+    return usage in their response (ChatOpenAI, ChatAnthropic, most
+    OpenAI-compatible endpoints).  Returns (0, 0) when no message carries
+    usage metadata — the cost ceiling is then advisory rather than gating.
+    """
+    from langchain_core.messages import AIMessage
+
+    prompt = 0
+    completion = 0
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        usage = getattr(msg, "usage_metadata", None) or {}
+        prompt += int(usage.get("input_tokens") or 0)
+        completion += int(usage.get("output_tokens") or 0)
+    return prompt, completion
+
+
+def _estimate_cost_usd(model: ModelConfig, prompt_tokens: int, completion_tokens: int) -> float:
+    """Compute USD cost from token counts and per-model rates.
+
+    Returns 0.0 when either rate is missing — the D2 ceiling treats zero
+    cost as "unknown" and skips the gate.  Rates are expressed in USD per
+    1,000,000 tokens to match published provider pricing pages.
+    """
+    if model.input_price_per_1m is None or model.output_price_per_1m is None:
+        return 0.0
+    if prompt_tokens <= 0 and completion_tokens <= 0:
+        return 0.0
+    return (
+        prompt_tokens * model.input_price_per_1m / 1_000_000.0
+        + completion_tokens * model.output_price_per_1m / 1_000_000.0
+    )
 
 
 def _build_stub_tools(

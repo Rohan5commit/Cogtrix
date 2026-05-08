@@ -5,6 +5,13 @@
 # - Smoke subset (fast, cheap): one model per provider family.
 # - Full matrix: all models, nightly after Gate 1 passes.
 # - Tier classification: A = production-ready, B = evaluation, C = experimental.
+#
+# Pricing (input_price_per_1m / output_price_per_1m) is in USD per 1,000,000
+# tokens.  When both fields are populated the Gate 2 cost-ceiling check
+# (D2) is active: a scenario whose actual cost exceeds 3× its
+# budget_usd_estimate flips to fail.  Models without prices opt out of
+# this gate.  Prices reflect public provider rates as of 2026-05; update
+# alongside any provider price change.
 
 default_timeout: 120    # seconds per scenario
 smoke_budget_usd: 0.50  # target cost ceiling for a smoke run
@@ -19,6 +26,8 @@ models:
     env_key: ANTHROPIC_API_KEY
     model_id: claude-sonnet-4-6
     openrouter_model_id: anthropic/claude-sonnet-4-6
+    input_price_per_1m: 3.00
+    output_price_per_1m: 15.00
 
   - id: claude-haiku-4-5
     provider: anthropic
@@ -28,6 +37,8 @@ models:
     env_key: ANTHROPIC_API_KEY
     model_id: claude-haiku-4-5-20251001
     openrouter_model_id: anthropic/claude-haiku-4-5
+    input_price_per_1m: 0.80
+    output_price_per_1m: 4.00
 
   # ── OpenAI ─────────────────────────────────────────────────────────────────
   - id: gpt-4o
@@ -38,6 +49,8 @@ models:
     env_key: OPENAI_API_KEY
     model_id: gpt-4o
     openrouter_model_id: openai/gpt-4o
+    input_price_per_1m: 2.50
+    output_price_per_1m: 10.00
 
   - id: gpt-4o-mini
     provider: openai
@@ -47,6 +60,8 @@ models:
     env_key: OPENAI_API_KEY
     model_id: gpt-4o-mini
     openrouter_model_id: openai/gpt-4o-mini
+    input_price_per_1m: 0.15
+    output_price_per_1m: 0.60
 
   # ── DeepSeek ───────────────────────────────────────────────────────────────
   - id: deepseek-v3
@@ -57,6 +72,8 @@ models:
     env_key: DEEPSEEK_API_KEY
     model_id: deepseek-chat
     openrouter_model_id: deepseek/deepseek-chat
+    input_price_per_1m: 0.27
+    output_price_per_1m: 1.10
 
   # ── Alibaba / Qwen ─────────────────────────────────────────────────────────
   - id: qwen3-72b
@@ -68,6 +85,8 @@ models:
     model_id: qwen3-72b
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     openrouter_model_id: qwen/qwen3-72b
+    input_price_per_1m: 0.50
+    output_price_per_1m: 1.50
 
   - id: qwen3-32b
     provider: openai_compatible
@@ -78,6 +97,8 @@ models:
     model_id: qwen3-32b
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     openrouter_model_id: qwen/qwen3-32b
+    input_price_per_1m: 0.30
+    output_price_per_1m: 1.00
 
   # ── Moonshot ───────────────────────────────────────────────────────────────
   - id: kimi-k1-5
@@ -99,6 +120,8 @@ models:
     env_key: GOOGLE_API_KEY
     model_id: gemini-2.5-pro
     openrouter_model_id: google/gemini-2.5-pro
+    input_price_per_1m: 1.25
+    output_price_per_1m: 5.00
 
   - id: gemini-2-5-flash
     provider: google
@@ -108,6 +131,8 @@ models:
     env_key: GOOGLE_API_KEY
     model_id: gemini-2.5-flash
     openrouter_model_id: google/gemini-2.5-flash
+    input_price_per_1m: 0.30
+    output_price_per_1m: 2.50
 
   # ── Cerebras ───────────────────────────────────────────────────────────────
   - id: llama3-70b-cerebras
@@ -119,3 +144,5 @@ models:
     model_id: llama-3.3-70b
     base_url: https://api.cerebras.ai/v1
     openrouter_model_id: meta-llama/llama-3.3-70b-instruct
+    input_price_per_1m: 0.85
+    output_price_per_1m: 1.20
