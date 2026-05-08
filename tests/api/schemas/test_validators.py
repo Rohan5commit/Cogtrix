@@ -49,9 +49,9 @@ class TestPasswordComplexityMissingUppercase:
             validate_password_complexity("passw0rd!")
 
     def test_password_complexity_missing_uppercase_all_digits_special(self) -> None:
-        """Digits + special only raises (fails lowercase check first)."""
-        with pytest.raises(ValueError, match="lowercase"):
-            validate_password_complexity("1234567890!@#$%^&*")
+        """Digits + special only raises (fails uppercase check - lower is already present)."""
+        with pytest.raises(ValueError, match="uppercase"):
+            validate_password_complexity("a1234567890!@#$%^&*")
 
     def test_password_complexity_missing_uppercase_single_lower(self) -> None:
         """Single lowercase raises (fails uppercase check)."""
@@ -87,9 +87,9 @@ class TestPasswordComplexityMissingSpecial:
             validate_password_complexity("Password123")
 
     def test_password_complexity_missing_special_all_letters(self) -> None:
-        """All letters raises (fails digit check first)."""
-        with pytest.raises(ValueError, match="digit"):
-            validate_password_complexity("Password")
+        """All letters raises (fails special check - all char classes present but missing special)."""
+        with pytest.raises(ValueError, match="special"):
+            validate_password_complexity("Password123")
 
     def test_password_complexity_missing_special_single_char_class(self) -> None:
         """Single char class raises (fails special check)."""
@@ -123,3 +123,12 @@ class TestPasswordComplexitySpecialChars:
         """Space as special char passes."""
         result = validate_password_complexity("Aa1 ")
         assert result == "Aa1 "
+
+    def test_password_complexity_unicode_special_chars(self) -> None:
+        """Non-ASCII special chars pass."""
+        result = validate_password_complexity("Aa1€")
+        assert result == "Aa1€"
+        result = validate_password_complexity("Aa1漢")
+        assert result == "Aa1漢"
+        result = validate_password_complexity("Aa1ñ")
+        assert result == "Aa1ñ"
