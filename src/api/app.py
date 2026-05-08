@@ -416,6 +416,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as exc:
             log.warning("Could not configure deep-think tool: %s", exc)
 
+        try:
+            from src.tools.configure import configure_python_exec_tool
+
+            configure_python_exec_tool(cfg)
+            log.debug(
+                "Python exec tool configured from config (enable_datascience_modules=%s)",
+                cfg.enable_datascience_modules,
+            )
+        except Exception as exc:
+            log.warning("Could not configure python_exec tool: %s", exc)
+
     # Initialize session registry (Phase 2)
     try:
         from src.api.session_bridge import ApiSessionRegistry
