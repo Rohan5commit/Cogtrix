@@ -5,12 +5,6 @@ on:
     branches: [main, release/*]
   pull_request:
     types: [opened, synchronize, reopened]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'cogtrix.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
   workflow_dispatch:
 
 permissions:
@@ -18,13 +12,52 @@ permissions:
 
 jobs:
   # ─────────────────────────────────────────────────────────────
+  # 0. Path filter — detect whether source files changed.
+  #    All heavy jobs depend on this and skip immediately when
+  #    only docs / config / non-code files were touched, so a
+  #    documentation-only PR gets a fast green CI without running
+  #    the Python test suite.
+  # ─────────────────────────────────────────────────────────────
+  filter:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      src: ${{ steps.check.outputs.src }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check for source changes
+        id: check
+        run: |
+          # For non-PR events (push to main/release, workflow_dispatch) always
+          # run the full suite — there is no base SHA to diff against, and any
+          # push that reaches a protected branch should be fully validated.
+          EVENT="${{ github.event_name }}"
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "src=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT) — treating all files as changed."
+            exit 0
+          fi
+
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if git diff --name-only "${BASE}...HEAD" 2>/dev/null \
+              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock)'; then
+            echo "src=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "src=false" >> "$GITHUB_OUTPUT"
+            echo "Docs/config-only change — heavy CI jobs will be skipped."
+          fi
+
+  # ─────────────────────────────────────────────────────────────
   # 1. Code quality — single run on 3.13 (checks are version-agnostic)
   # Black, Ruff, Pyright, Bandit, and py_compile do not vary by
   # Python version. Running on 3.13 only avoids 2x redundant installs.
   # ─────────────────────────────────────────────────────────────
   quality:
     name: Code quality
-    if: github.event_name != 'push'
+    needs: [filter]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,13 +91,49 @@ jobs:
         run: uv run bandit -r src/ cogtrix.py -c pyproject.toml -ll
 
   # ─────────────────────────────────────────────────────────────
-  # 2. Tests — plain pytest, no coverage instrumentation overhead.
-  #    Timeout raised to 60 min to survive slow GitHub runners.
+  # 2a. Unit tests — fast tier, no API server spinups.
+  #     Excludes test_api_*.py, tests/api/, tests/regression/ and
+  #     benchmark tests.  Completes in ~3 min on GitHub runners.
+  #     This is the primary broken-or-not indicator.
   # ─────────────────────────────────────────────────────────────
   test:
     name: Test (Python 3.13)
-    needs: [quality, security, gate1]
-    if: github.event_name != 'push'
+    needs: [filter, quality, security, gate1]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      - name: Run unit tests
+        run: >-
+          uv run pytest tests/ -x -q --tb=short
+          -m "not agent_workflow and not live_llm and not docker and not benchmark"
+          --ignore=tests/api
+          --ignore=tests/regression
+          --ignore-glob="tests/test_api_*"
+
+  # ─────────────────────────────────────────────────────────────
+  # 2b. API integration tests — slow tier, spins up FastAPI server.
+  #     Runs after unit tests pass.  Timeout is generous; failures
+  #     are surfaced but do not re-block if unit gate is already green.
+  # ─────────────────────────────────────────────────────────────
+  test-api:
+    name: Test API integration (Python 3.13)
+    needs: [filter, test]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -82,8 +151,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run tests
-        run: uv run pytest -x -q --tb=short -m "not agent_workflow and not live_llm and not docker"
+      - name: Run API integration tests
+        run: >-
+          uv run pytest tests/api/ tests/regression/
+          $(find tests/ -maxdepth 1 -name 'test_api_*.py' | sort | tr '\n' ' ')
+          -x -q --tb=short
+          -m "not agent_workflow and not live_llm and not docker and not benchmark"
 
   # ─────────────────────────────────────────────────────────────
   # 3. Dependency security — single run (uv.lock is version-agnostic).
@@ -91,7 +164,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   security:
     name: Dependency security
-    if: github.event_name != 'push'
+    needs: [filter]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -109,7 +183,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   gate1:
     name: Gate 1 — Quality harness
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')
+    needs: [filter]
+    if: (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')) && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -137,8 +212,9 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   gate2:
     name: Gate 2 — LLM smoke eval
-    needs: [gate1]
+    needs: [filter, gate1]
     if: >
+      needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
       (
         startsWith(github.ref, 'refs/heads/release/') ||
@@ -250,8 +326,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   docker:
     name: Docker build (${{ matrix.platform }})
-    needs: [quality, test, gate1]
-    if: github.event_name != 'push'
+    needs: [filter, quality, test, test-api, gate1]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     continue-on-error: true
     strategy:
       matrix:
@@ -375,7 +451,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, gate1, gate2, test-live, security, docker, publish, publish-manifest]
+    needs: [filter, quality, test, test-api, gate1, gate2, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -383,8 +459,12 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Check | Result |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          if [[ "${{ needs.filter.outputs.src }}" != "true" ]]; then
+            echo "| Source files changed | No — heavy checks skipped |" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tests (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests — fast gate (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| API integration tests (Python 3.13) | ${{ needs.test-api.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -392,3 +472,16 @@ jobs:
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Publish to GHCR | ${{ needs.publish.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Publish manifest | ${{ needs.publish-manifest.result }} |" >> $GITHUB_STEP_SUMMARY
+
+          # Fail the summary if any non-skipped required job failed.
+          # Skipped = no source changes = acceptable green for docs PRs.
+          for result in \
+            "${{ needs.quality.result }}" \
+            "${{ needs.test.result }}" \
+            "${{ needs.security.result }}" \
+            "${{ needs.gate1.result }}"; do
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              echo "::error::One or more required checks failed."
+              exit 1
+            fi
+          done

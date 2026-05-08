@@ -128,7 +128,14 @@ def _register_sigterm_handler() -> None:
     Called from lifespan startup to ensure the handler is registered
     in the main process (not in worker processes where signal handling
     may behave differently).
+
+    Skipped in test environments (PYTEST_CURRENT_TEST is set): the handler
+    intercepts SIGTERM without terminating the process, which causes test
+    runners to hang when they send SIGTERM for teardown or timeouts, and
+    corrupts in-flight tests by leaving _shutdown_initiated=True.
     """
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     try:
         # Only register in the main process if not already registered
         # signal.SIG_DFL is the default handler (does nothing, exits with code 0)
