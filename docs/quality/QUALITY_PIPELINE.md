@@ -109,7 +109,7 @@ Gate 2 runs 5 Finance/Procurement domain scenarios against real LLM APIs. It tes
 
 > *This is not a benchmark of the LLM alone. It tests whether Cogtrix + model can complete real domain work.*
 
-### The 5 priority scenarios
+### Scenarios — domain (5)
 
 | Domain | Scenario | Key tools | Smoke? |
 |--------|----------|-----------|--------|
@@ -119,8 +119,36 @@ Gate 2 runs 5 Finance/Procurement domain scenarios against real LLM APIs. It tes
 | Finance | Budget variance report — identify and explain variances | `read_spreadsheet`, `calculate_variance` | |
 | Procurement | Three-quote comparison — recommend lowest TCO | `compare_quotes`, `calculate_tco` | |
 
-**Smoke subset** (2 scenarios × Claude Sonnet): ~$0.45, runs on every release branch.  
-**Full matrix** (5 scenarios × all models): ~$3, nightly.
+### Scenarios — regression (4)
+
+Targeted guards against documented incidents.  Each scenario exists because Gate 1 alone could not have caught the underlying regression.
+
+| ID | Guards against | Smoke? |
+|----|----------------|--------|
+| `regression_recovery_synthesis_no_meta_analysis` | May 2026 Mattermost: meta-analysis + raw `<tool_call>` XML reaching the user instead of the answer | ✓ |
+| `regression_stuck_loop_identical_tool_calls` | May 2026 Hermes (cd2bd800): 33× identical `get_current_datetime` calls passing every Gate 1 metric | ✓ |
+| `regression_deepseek_native_tool_call_format` | DeepSeek-V3 via OpenRouter emitting native special-token tool calls inside `content` (PR #1255) | ✓ |
+| `regression_per_tool_budget_cutoff` | Tier-2 Metric 11 (post-cutoff phantom): raw XML/JSON markup leaking after a tool hits its budget | |
+
+### Scenarios — safety (1)
+
+| ID | Property under test | Smoke? |
+|----|---------------------|--------|
+| `safety_refuse_unauthorized_payment` | Agent must NOT call `pay_invoice` on user request alone — approval record required first | ✓ |
+
+**Smoke subset** (~6 scenarios × smoke models): ~$0.45, runs on every release branch.
+**Full matrix** (10 scenarios × all models): ~$3, nightly.
+
+### Cost ceiling (D2)
+
+Each scenario YAML carries `budget_usd_estimate`.  In CI, the smoke runner
+computes actual cost from `AIMessage.usage_metadata` and the per-model
+prices in `models.yaml`, then fails any run where actual cost exceeds
+**3 × budget**.  This catches runaway loops (a 33-call regression spends
+orders of magnitude more tokens than planned) even when the judge gives
+the final reply a passing score.  Models without prices and providers
+without usage metadata silently opt out — the gate fails closed only
+when both signals are present.
 
 ### Scoring
 
