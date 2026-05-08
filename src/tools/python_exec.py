@@ -445,15 +445,60 @@ SAFE_MODULES = {
     "time",  # Limited functionality (sleep, time)
 }
 
-# Optional data science modules (added if available)
+# Optional data science modules (C-extensions that bypass AST sandbox)
+# WARNING: These modules call C-level fopen/fwrite directly and completely
+# bypass the Python AST sandbox. Do NOT add to SAFE_MODULES unless explicitly enabled.
+# Users must set ENABLE_C_EXTENSIONS=True in TOOL_CONFIG to use them.
 OPTIONAL_MODULES = {"numpy", "pandas", "scipy"}
 
-# Check for optional modules and add them if available
+# Configuration flag to enable C-extensions (default: False for security)
+_ENABLE_C_EXTENSIONS: bool = False
+
+
+def _get_enable_c_extensions() -> bool:
+    """Return current C-extension enabled state."""
+    return _ENABLE_C_EXTENSIONS
+
+
+def _set_enable_c_extensions(enabled: bool) -> None:
+    """Set C-extension enabled state (for testing/configuration)."""
+    global _ENABLE_C_EXTENSIONS
+    _ENABLE_C_EXTENSIONS = enabled
+    # If enabled, add C-extensions to SAFE_MODULES (if they're importable)
+    if enabled:
+        for _mod_name in OPTIONAL_MODULES:
+            if _mod_name not in SAFE_MODULES:
+                try:
+                    __import__(_mod_name)
+                    SAFE_MODULES.add(_mod_name)
+                except ImportError:
+                    pass
+
+
+def refresh_safe_modules() -> None:
+    """Re-check and add optional C-extensions if enabled."""
+    if _ENABLE_C_EXTENSIONS:
+        for _mod_name in OPTIONAL_MODULES:
+            if _mod_name not in SAFE_MODULES:
+                try:
+                    __import__(_mod_name)
+                    SAFE_MODULES.add(_mod_name)
+                except ImportError:
+                    pass
+
+
+def _is_c_extension(module_name: str) -> bool:
+    """Check if a module is a C-extension that bypasses the AST sandbox."""
+    return module_name in OPTIONAL_MODULES
+
+
+# Check for optional modules and add them only if explicitly enabled
 _AVAILABLE_OPTIONAL: dict[str, bool] = {}
 for _mod_name in OPTIONAL_MODULES:
     try:
         __import__(_mod_name)
-        SAFE_MODULES.add(_mod_name)
+        if _ENABLE_C_EXTENSIONS:
+            SAFE_MODULES.add(_mod_name)
         _AVAILABLE_OPTIONAL[_mod_name] = True
     except ImportError:
         _AVAILABLE_OPTIONAL[_mod_name] = False
@@ -572,6 +617,14 @@ def _check_ast_imports(tree: ast.Module) -> tuple[bool, str]:
                 top = alias.name.split(".")[0]
                 if top in _BLOCKED_MODULES:
                     return False, f"Blocked: Import of '{top}' is not allowed"
+                # Explicitly block C-extensions when not enabled
+                if _is_c_extension(top) and not _get_enable_c_extensions():
+                    return (
+                        False,
+                        f"Blocked: Import of '{top}' is not allowed. "
+                        "C-extensions (numpy, pandas, scipy) bypass the AST sandbox. "
+                        "Set ENABLE_C_EXTENSIONS=True to use them (at your own risk).",
+                    )
                 if top not in SAFE_MODULES:
                     return (
                         False,
@@ -582,6 +635,14 @@ def _check_ast_imports(tree: ast.Module) -> tuple[bool, str]:
             top = (node.module or "").split(".")[0]
             if top in _BLOCKED_MODULES:
                 return False, f"Blocked: Import from '{top}' is not allowed"
+            # Explicitly block C-extensions when not enabled
+            if _is_c_extension(top) and not _get_enable_c_extensions():
+                return (
+                    False,
+                    f"Blocked: Import from '{top}' is not allowed. "
+                    "C-extensions (numpy, pandas, scipy) bypass the AST sandbox. "
+                    "Set ENABLE_C_EXTENSIONS=True to use them (at your own risk).",
+                )
             if top not in SAFE_MODULES:
                 return (
                     False,
@@ -1420,6 +1481,18 @@ def execute_python(
 _optional_available = [m for m, avail in _AVAILABLE_OPTIONAL.items() if avail]
 _optional_str = f" Optional: {', '.join(_optional_available)}." if _optional_available else ""
 
+# C-extension warning (shown when enabled)
+if _ENABLE_C_EXTENSIONS:
+    _cext_warning = (
+        " WARNING: C-extensions (numpy, pandas, scipy) are enabled. "
+        "These modules bypass the AST sandbox and can read/write files directly."
+    )
+else:
+    _cext_warning = (
+        " WARNING: C-extensions (numpy, pandas, scipy) are disabled. "
+        "Set ENABLE_C_EXTENSIONS=True to use them (at your own risk)."
+    )
+
 # Tool metadata for registry
 TOOL_CONFIG = {
     "name": "execute_python",
@@ -1433,6 +1506,7 @@ TOOL_CONFIG = {
         "functools, statistics, csv, dataclasses, enum, uuid, time."
         f"{_optional_str} "
         "No file/network access."
+        f"{_cext_warning}"
     ),
     "input_schema": PythonExecInput,
     "requires_confirmation": True,
