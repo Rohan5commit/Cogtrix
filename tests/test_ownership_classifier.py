@@ -70,15 +70,23 @@ class TestLayer1HappyPath:
             # AMBIGUOUS
             ("check how gh can be installed", OwnershipMode.AMBIGUOUS),
             ("verify the nginx config", OwnershipMode.AMBIGUOUS),
+            # _SEARCH_ON_INTERNET_PATTERNS — "check on the Internet" etc. → EXECUTE
+            ("check on the internet the gold price", OwnershipMode.EXECUTE),
+            ("search the web for news", OwnershipMode.EXECUTE),
+            ("look up on the internet current oil price", OwnershipMode.EXECUTE),
+            ("please check on the Web", OwnershipMode.EXECUTE),
+            ("can you search the internet for weather", OwnershipMode.EXECUTE),
+            # Negative: "check if" without "internet/web/online" → AMBIGUOUS (not EXECUTE)
+            ("check if the config is valid", OwnershipMode.AMBIGUOUS),
             # "find X" is a read/search operation → falls to default_execute
             ("find the installed packages", OwnershipMode.EXECUTE),
         ],
     )
     def test_layer1_mode(self, prompt: str, expected_mode: OwnershipMode) -> None:
         result = _classify_ownership_layer1(prompt)
-        assert (
-            result.mode == expected_mode
-        ), f"Expected {expected_mode.name} for {prompt!r}, got {result.mode.name}"
+        assert result.mode == expected_mode, (
+            f"Expected {expected_mode.name} for {prompt!r}, got {result.mode.name}"
+        )
 
 
 # ── Layer 1: confidence and reversibility ─────────────────────────────────────
@@ -224,9 +232,9 @@ class TestMotivatingCase:
     def test_check_how_to_install_is_ambiguous(self) -> None:
         """Motivating bug: 'check how gh can be installed' must NOT return EXECUTE."""
         result = _classify_ownership_layer1("check how gh can be installed")
-        assert (
-            result.mode != OwnershipMode.EXECUTE
-        ), "Regression: 'check how gh can be installed' must not be classified as EXECUTE"
+        assert result.mode != OwnershipMode.EXECUTE, (
+            "Regression: 'check how gh can be installed' must not be classified as EXECUTE"
+        )
 
     def test_check_how_to_install_with_llm_user_returns_inform(self) -> None:
         llm = _FakeLLM("USER")
@@ -259,9 +267,7 @@ class TestClarifyingQuestion:
 
     def test_clarifying_question_template_well_formed(self) -> None:
         action = _extract_action_phrase("check how gh can be installed")
-        question = (
-            f"I can either explain how to {action} or do it for you. " f"Which would you prefer?"
-        )
+        question = f"I can either explain how to {action} or do it for you. Which would you prefer?"
         assert question.endswith("?")
         assert "explain how to" in question
         assert "do it for you" in question
@@ -341,9 +347,9 @@ class TestAmbiguousPatternsPolitePrefix:
     )
     def test_polite_prefix_triggers_ambiguous(self, prompt: str) -> None:
         result = _classify_ownership_layer1(prompt)
-        assert (
-            result.mode == OwnershipMode.AMBIGUOUS
-        ), f"Expected AMBIGUOUS for {prompt!r}, got {result.mode.name}"
+        assert result.mode == OwnershipMode.AMBIGUOUS, (
+            f"Expected AMBIGUOUS for {prompt!r}, got {result.mode.name}"
+        )
 
     @pytest.mark.parametrize(
         "prompt",
@@ -362,9 +368,9 @@ class TestAmbiguousPatternsPolitePrefix:
             if prompt.startswith("Please check how to")
             else OwnershipMode.AMBIGUOUS
         )
-        assert (
-            result.mode == expected_mode
-        ), f"Expected {expected_mode.name} (dominant signal) for {prompt!r}, got {result.mode.name}"
+        assert result.mode == expected_mode, (
+            f"Expected {expected_mode.name} (dominant signal) for {prompt!r}, got {result.mode.name}"
+        )
 
 
 # ── M3: Layer-2 timeout ───────────────────────────────────────────────────────
@@ -396,3 +402,63 @@ class TestLayer2Timeout:
     def test_timeout_signature_accepts_parameter(self) -> None:
         result = classify_task_ownership("install gh", llm_timeout_seconds=5)
         assert result.mode == OwnershipMode.EXECUTE
+
+
+# ── Search-on-Internet patterns ────────────────────────────────────────────
+
+
+class TestSearchOnInternetPatterns:
+    """Regression tests for _SEARCH_ON_INTERNET_PATTERNS (bug fix #1 in PR #920).
+
+    "check on the Internet" and similar search requests must be classified as
+    EXECUTE, not AMBIGUOUS. The pattern is checked BEFORE _AMBIGUOUS_PATTERNS
+    so it wins priority over ambiguous phrasing like "check X".
+    """
+
+    def test_returns_execute_with_high_confidence(self) -> None:
+        r = _classify_ownership_layer1("check on the internet the gold price")
+        assert r.mode == OwnershipMode.EXECUTE
+        assert r.confidence >= 0.8
+        assert r.is_reversible is True
+
+    def test_sets_reason_to_search_internet_execute(self) -> None:
+        r = _classify_ownership_layer1("search the web for latest news")
+        assert r.raw_signal == "search_internet_execute"
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "check on the internet the gold price",
+            "search the web for news",
+            "look up on the internet current oil price",
+            "please check on the Web",
+            "can you search the internet for weather",
+            "please check on the Internet the latest stock prices",
+        ],
+    )
+    def test_matches_search_on_internet_phrasings(self, prompt: str) -> None:
+        r = _classify_ownership_layer1(prompt)
+        assert r.mode == OwnershipMode.EXECUTE, (
+            f"Expected EXECUTE for {prompt!r}, got {r.mode.name}"
+        )
+        assert r.raw_signal == "search_internet_execute"
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "check if the config is valid",
+            "check how gh can be installed",
+            "check your documentation",
+            # NOTE: "check the internet connection" also matches (false positive)
+            # because the regex intentionally errs on the side of "search" for
+            # any "check ... internet" phrasing. This is acceptable: treating a
+            # connectivity check as a search is harmless, while missing a genuine
+            # search request would break the "check on the Internet" feature.
+        ],
+    )
+    def test_does_not_false_positive_on_check_without_internet(self, prompt: str) -> None:
+        """'check X' without 'internet'/'web'/'online' must NOT match as search."""
+        r = _classify_ownership_layer1(prompt)
+        assert r.raw_signal != "search_internet_execute", (
+            f"False positive: {prompt!r} matched search_internet_execute"
+        )
