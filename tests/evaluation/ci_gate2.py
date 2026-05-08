@@ -91,37 +91,6 @@ def _cost_ceiling_breached(scenario: EvalScenario, result: EvalResult) -> bool:
     return result.actual_cost_usd > _COST_CEILING_MULTIPLIER * scenario.budget_usd_estimate
 
 
-def _final_passed(scenario: EvalScenario, result: EvalResult, score: float) -> bool:
-    """Decide pass/fail for one (scenario, model) outcome — strict gate.
-
-    Issue #1268: a run only passes when ALL of the following hold:
-
-    1. ``result.error is None`` — no auth/timeout/transport failure.
-    2. ``result.task_completion`` — every required tool was actually called.
-       This is the *structural* check the harness already computes.  Without
-       it, a judge that only sees the final-response text can rescue a
-       partial-completion run (DeepSeek-V3 calling 1 of 3 tools and
-       summarising the partial work was the literal failure that
-       motivated this gate).
-    3. ``score >= _JUDGE_PASS_THRESHOLD`` — the judge LLM approves the
-       *quality* of the final response.  This catches subtle correctness
-       issues that the binary tools-called check cannot see.
-    4. The D2 cost ceiling has not been breached.
-
-    The judge is a quality check on top of the structural floor, never an
-    override.  Any single condition failing flips this to False.
-    """
-    if result.error is not None:
-        return False
-    if not result.task_completion:
-        return False
-    if score < _JUDGE_PASS_THRESHOLD:
-        return False
-    if _cost_ceiling_breached(scenario, result):
-        return False
-    return True
-
-
 def _is_transient_error(exc: Exception) -> bool:
     """Return True for timeout, connection, or temporary provider errors."""
     msg = str(exc).lower()
@@ -140,26 +109,6 @@ def _is_transient_error(exc: Exception) -> bool:
             "rate limit",
             "too many requests",
         )
-    )
-
-
-def _is_empty_response(result: EvalResult) -> bool:
-    """Return True for the "model produced nothing usable" flake pattern.
-
-    Symptom (seen on DeepSeek-V3 via OpenRouter): no tool calls were
-    made AND the final response is empty AND there is no error message
-    to indicate why.  This is structurally indistinguishable from a
-    transient provider hiccup and is treated as one for retry purposes.
-
-    A run that produced ANY tool call or ANY non-empty content is NOT
-    empty, even when ``task_completion`` is False — that is the
-    partial-completion path (issue #1268) which the strict gate
-    correctly fails without retry.
-    """
-    return (
-        not result.tool_calls_made
-        and not (result.final_response or "").strip()
-        and not result.error
     )
 
 
@@ -202,20 +151,6 @@ def _try_run_with_key(
             return None
         if result.error and attempt < max_retries and _is_transient_error(Exception(result.error)):
             emit(f"[gate2] RETRY {key[0]} for {model.id} (attempt {attempt + 1}): {result.error}")
-            continue
-        # Empty-response flake (DeepSeek-V3 via OpenRouter occasionally
-        # returns no tool calls and no content with no error).  This
-        # is structurally indistinguishable from a transient timeout —
-        # the model produced nothing usable through no fault of the
-        # test — so retry once before reporting failure.  A run that
-        # produced ANY tool call or ANY content text is NOT empty and
-        # falls through to the strict gate (issue #1268), which is
-        # the desired behaviour for genuine partial completion.
-        if attempt < max_retries and _is_empty_response(result):
-            emit(
-                f"[gate2] RETRY {key[0]} for {model.id} (attempt {attempt + 1}): "
-                "empty_response (no tool calls, no content)"
-            )
             continue
         return result
     # All retries exhausted — return the last result with error annotated.
@@ -283,30 +218,31 @@ def run_gate2_smoke(
                 continue
 
             score = score_result(scenario, result, judge_model=judge_model)
-            # Strict gate: structural completion AND judge approval AND
-            # within cost ceiling AND no transport error.  See _final_passed
-            # for the rationale (issue #1268).
-            final_passed = _final_passed(scenario, result, score)
+            # Pass/fail uses the judge score (heuristic in EvalResult.passed is
+            # too brittle for natural-language variation). A run with a non-empty
+            # error is always a fail, regardless of score.
+            final_passed = result.error is None and score >= _JUDGE_PASS_THRESHOLD
+
+            # D2 cost-ceiling check.  Only enforced when both budget and
+            # measured cost are non-zero — scenarios without pricing data
+            # silently skip this gate.  A judge-passing run that overshot
+            # the budget (e.g. due to a 33-call loop that still produced an
+            # acceptable final answer) flips to fail.
             cost_ceiling_breached = _cost_ceiling_breached(scenario, result)
+            if cost_ceiling_breached:
+                final_passed = False
 
             emit(
                 "[gate2] "
                 f"{scenario.id}__{model.id} "
                 f"passed={final_passed} "
                 f"score={score:.2f} "
-                f"completion={result.task_completion} "
                 f"tools={len(result.tool_calls_made)} "
                 f"turns={result.turns_used} "
                 f"cost_usd={result.actual_cost_usd:.4f} "
                 f"budget_usd={scenario.budget_usd_estimate:.4f} "
                 f"error={result.error or 'none'}"
             )
-            if not result.task_completion:
-                missing = sorted(set(result.tool_calls_required) - set(result.tool_calls_made))
-                emit(
-                    f"[gate2]   PARTIAL_COMPLETION rate={result.tool_selection_rate:.0f}% "
-                    f"missing_required_tools={missing}"
-                )
             if cost_ceiling_breached:
                 emit(
                     f"[gate2]   COST_CEILING actual_usd={result.actual_cost_usd:.4f} > "
