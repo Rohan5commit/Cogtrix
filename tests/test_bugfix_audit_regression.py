@@ -213,9 +213,7 @@ class TestValidateJsonResponseFenceStripping:
         """Multiple code blocks after JSON — only first closing fence matters."""
         from src.tools.delegate import _validate_json_response
 
-        response = (
-            "```json\n[1, 2, 3]\n```\n\n" "```bash\necho hello\n```\n\n" "```python\nx = 1\n```"
-        )
+        response = "```json\n[1, 2, 3]\n```\n\n```bash\necho hello\n```\n\n```python\nx = 1\n```"
         valid, parsed = _validate_json_response(response)
         assert valid is True
         assert parsed == [1, 2, 3]
@@ -1106,8 +1104,8 @@ class TestTurnRunnerNonBlockingPuts:
         assert any(item["type"] == "done" for item in queue.nowait_items)
         assert queue.put_items == []
 
-    def test_done_message_wrapped_in_wait_for(self) -> None:
-        """The done message must go through asyncio.wait_for with a timeout."""
+    def test_done_message_uses_blocking_put_without_timeout(self) -> None:
+        """The done message must use await put() without asyncio.wait_for."""
         import asyncio
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
@@ -1168,8 +1166,68 @@ class TestTurnRunnerNonBlockingPuts:
                 )
 
         asyncio.run(_run())
-        assert wait_for_calls == [5.0]
+        assert wait_for_calls == []
         assert any(item["type"] == "done" for item in queue.put_items)
+
+    def test_done_message_not_dropped_on_slow_queue(self) -> None:
+        """Regression for #1086: done message must not be dropped when queue is slow."""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from src.api import turn_runner
+        from src.api.session_bridge import ApiSession
+        from src.orchestration.run_config import AgentRunConfig
+
+        class SlowQueue:
+            def __init__(self) -> None:
+                self.items: list[dict] = []
+                self.put_delay = 0.05
+
+            def put_nowait(self, item: dict) -> None:
+                self.items.append(item)
+
+            async def put(self, item: dict) -> None:
+                await asyncio.sleep(self.put_delay)
+                self.items.append(item)
+
+        queue = SlowQueue()
+        session_state = SimpleNamespace(reset_for_new_prompt=Mock(), approvals=set())
+        session = ApiSession(
+            id="session-1086",
+            user_id="user-1086",
+            name="turn-runner-slow-queue",
+            session_state=session_state,
+            run_config=AgentRunConfig(llm=object(), active_tools_list=[], available_tools={}),
+            memory_manager=None,
+            registry=None,
+            ws_queue=queue,
+        )
+
+        def fake_run_agent(*args, **kwargs) -> str:
+            return "turn output"
+
+        async def _run() -> None:
+            with (
+                patch("src.api.turn_runner.WebSocketCallbackHandler", autospec=True) as mock_ws,
+                patch("src.api.turn_runner.ApiConfirmationUI", autospec=True),
+                patch("src.orchestration.runner.run_agent", side_effect=fake_run_agent),
+            ):
+                mock_ws.return_value.input_tokens = 0
+                mock_ws.return_value.output_tokens = 0
+                mock_ws.return_value.tool_call_count = 0
+                await turn_runner._run_message_turn_inner(
+                    session=session,
+                    text="hello",
+                    mode="chat",
+                    db=None,
+                    app_state=None,
+                )
+
+        asyncio.run(_run())
+        done_items = [item for item in queue.items if item.get("type") == "done"]
+        assert len(done_items) == 1
+        assert done_items[0]["payload"]["text"] == "turn output"
 
 
 # ── BUG-209 — turn_runner must expose patchable API callback helpers ──────
