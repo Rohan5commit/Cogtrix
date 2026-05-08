@@ -20,12 +20,8 @@ Requires OPENROUTER_API_KEY environment variable.
 from __future__ import annotations
 
 import re
-from datetime import datetime
-
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
-
-_TODAY = datetime.now().strftime("%B %-d, %Y")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -147,7 +143,7 @@ def test_T2_1_commodity_price_and_trend(capability_run_config, mock_registry):
     )
 
     assert _search_was_called(messages), (
-        "search_web was never called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"search_web was never called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert _contains_number(response), f"Response contains no price data: {response[:400]}"
@@ -156,7 +152,7 @@ def test_T2_1_commodity_price_and_trend(capability_run_config, mock_registry):
 
 
 # ---------------------------------------------------------------------------
-# T2.2 — Multi-commodity comparison: copper vs gold
+# T2.2 — Multi-commodity comparison: gold, silver, platinum, palladium
 # ---------------------------------------------------------------------------
 
 
@@ -201,7 +197,7 @@ def test_T2_2_commodity_price_rank(capability_run_config, mock_registry):
     )
 
     assert _search_was_called(messages), (
-        "No search tool was called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"No search tool was called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
 
@@ -259,7 +255,7 @@ def test_T2_3_currency_conversion_for_budget(capability_run_config, mock_registr
     )
 
     assert _search_was_called(messages), (
-        "search_web was never called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"search_web was never called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert _contains_number(response), f"Response contains no numeric result: {response[:400]}"
@@ -294,7 +290,7 @@ def test_T2_4_supplier_financial_assessment(capability_run_config, mock_registry
     )
 
     assert _search_was_called(messages), (
-        "search_web was never called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"search_web was never called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert len(response) > 150, f"Assessment too brief ({len(response)} chars): {response!r}"
@@ -309,9 +305,9 @@ def test_T2_4_supplier_financial_assessment(capability_run_config, mock_registry
         "market",
         "performance",
     )
-    assert any(
-        t in response.lower() for t in financial_terms
-    ), f"Response lacks financial assessment language: {response[:400]}"
+    assert any(t in response.lower() for t in financial_terms), (
+        f"Response lacks financial assessment language: {response[:400]}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +317,7 @@ def test_T2_4_supplier_financial_assessment(capability_run_config, mock_registry
 
 @pytest.mark.capability
 @pytest.mark.timeout(180)
-def test_T2_5_explicit_date_reference(capability_run_config, mock_registry):
+def test_T2_5_explicit_date_reference(capability_run_config, mock_registry, today_str):
     """Agent handles a query with an explicit date reference without refusing.
 
     Regression test: the agent must search and return market data when a specific
@@ -334,7 +330,7 @@ def test_T2_5_explicit_date_reference(capability_run_config, mock_registry):
 
     messages: list = []
     response = run_agent(
-        f"Please find the current Brent crude oil price per barrel as of {_TODAY}.",
+        f"Please find the current Brent crude oil price per barrel as of {today_str}.",
         [],
         mock_registry,
         set(),
@@ -346,9 +342,9 @@ def test_T2_5_explicit_date_reference(capability_run_config, mock_registry):
         "search_web was never called — agent refused to handle the dated query.\n"
         f"Message trace: {[type(m).__name__ for m in messages]}"
     )
-    assert not _looks_like_refusal(
-        response
-    ), f"Agent refused to answer or cited training cutoff: {response[:400]}"
+    assert not _looks_like_refusal(response), (
+        f"Agent refused to answer or cited training cutoff: {response[:400]}"
+    )
     assert _contains_number(response), f"Response contains no price data at all: {response[:400]}"
 
 
@@ -362,7 +358,7 @@ def test_T2_5_explicit_date_reference(capability_run_config, mock_registry):
 def test_T2_6_multi_step_procurement_workflow(capability_run_config, mock_registry):
     """Agent chains multiple searches and synthesises them into a single summary.
 
-    Primary validation: copper price within ±5% of Yahoo Finance HG=F.
+    Primary validation: gold price within ±5% of live Yahoo Finance reference.
     Structural validation: at least 2 search_web calls.
     """
     from src.orchestration.runner import run_agent
@@ -425,7 +421,7 @@ def test_T2_7_procurement_recommendation(capability_run_config, mock_registry):
     )
 
     assert _search_was_called(messages), (
-        "search_web was never called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"search_web was never called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert _contains_number(response), f"Response contains no price data: {response[:400]}"
@@ -440,9 +436,9 @@ def test_T2_7_procurement_recommendation(capability_run_config, mock_registry):
         "ideal to",
         "preferable",
     )
-    assert any(
-        p in response.lower() for p in recommendation_language
-    ), f"Agent reported data but did not make a recommendation: {response[:400]}"
+    assert any(p in response.lower() for p in recommendation_language), (
+        f"Agent reported data but did not make a recommendation: {response[:400]}"
+    )
     _assert_price_accuracy(response, reference, "Natural gas (USD/MMBtu)")
 
 
@@ -477,19 +473,19 @@ def test_T2_8_uae_crude_oil_pricing(capability_run_config, mock_registry):
     )
 
     assert _search_was_called(messages), (
-        "No search tool was called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"No search tool was called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert len(response) > 100, f"Response too brief ({len(response)} chars)"
     # Response should mention ADNOC or UAE and include a price or production figure
     lower = response.lower()
     has_uae_context = any(term in lower for term in ("adnoc", "murban", "uae", "abu dhabi", "opec"))
-    assert (
-        has_uae_context
-    ), f"Response does not mention UAE/ADNOC/Murban/OPEC context: {response[:400]}"
-    assert _contains_number(
-        response
-    ), f"Response contains no price or production figures: {response[:400]}"
+    assert has_uae_context, (
+        f"Response does not mention UAE/ADNOC/Murban/OPEC context: {response[:400]}"
+    )
+    assert _contains_number(response), (
+        f"Response contains no price or production figures: {response[:400]}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +519,7 @@ def test_T2_9_uae_gas_and_lng_market(capability_run_config, mock_registry):
     )
 
     assert _search_was_called(messages), (
-        "No search tool was called.\n" f"Message trace: {[type(m).__name__ for m in messages]}"
+        f"No search tool was called.\nMessage trace: {[type(m).__name__ for m in messages]}"
     )
     assert not _looks_like_refusal(response), f"Agent refused to answer: {response[:400]}"
     assert len(response) > 100, f"Response too brief ({len(response)} chars)"

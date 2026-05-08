@@ -23,13 +23,27 @@ Local cluster example:
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-_TODAY = datetime.now().strftime("%B %-d, %Y")
+
+def _today_str() -> str:
+    """Return today's date as a formatted string, portable across platforms."""
+    now = datetime.now()
+    # %-d is glibc/BSD only; on Windows use %d and strip leading zero
+    day = now.day
+    return now.strftime(f"%B {day}, %Y")
+
+
+@pytest.fixture
+def today_str() -> str:
+    """Fixture: today's date string, evaluated fresh at test time."""
+    return _today_str()
+
 
 _CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
 # Try gpt-oss-120b first (OpenAI open-source program on Cerebras), then
@@ -123,14 +137,17 @@ def _probe(llm: Any, label: str, timeout: int = 30) -> bool:
             ]
         )
 
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future: concurrent.futures.Future[None] | None = None
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_call)
-            future.result(timeout=timeout)
+        future = executor.submit(_call)
+        future.result(timeout=timeout)
         _log.info("Probe succeeded: %s", label)
         return True
     except concurrent.futures.TimeoutError:
-        _log.warning("Probe timed out (%ds): %s", timeout, label)
+        if future is not None:
+            future.cancel()
+        _log.warning("Probe timed out (%ds): %s", label, timeout)
         return False
     except Exception as exc:
         exc_str = str(exc)
@@ -139,6 +156,8 @@ def _probe(llm: Any, label: str, timeout: int = 30) -> bool:
         _log.warning("Probe failed for %s: %s", label, exc_str[:120])
         # 429, 404, per-day limit, network errors — try next provider
         return False
+    finally:
+        executor.shutdown(wait=False)
 
 
 def _cerebras_available_models() -> list[str]:
@@ -168,7 +187,7 @@ def _cerebras_available_models() -> list[str]:
                 # Always use ALL discovered models — the configured model may
                 # not be accessible even if listed, so we need to probe all.
                 # Put _CEREBRAS_MODEL first if present, then try the rest.
-                ordered = sorted(ids, key=lambda m: (0 if m == _CEREBRAS_MODEL else 1))
+                ordered = sorted(ids, key=lambda m: 0 if m == _CEREBRAS_MODEL else 1)
                 _log.warning("Cerebras available models: %s (will probe each)", ordered[:5])
                 return ordered[:5]
         _log.warning("Cerebras /v1/models returned %d — using static list", r.status_code)
@@ -257,7 +276,7 @@ def mock_registry() -> MagicMock:
 
 
 @pytest.fixture
-def capability_run_config(openrouter_llm, capability_tools, mock_registry):
+def capability_run_config(openrouter_llm, capability_tools, mock_registry, today_str):
     from src.orchestration.run_config import AgentRunConfig
     from src.orchestration.session_state import SessionState
 
@@ -266,7 +285,7 @@ def capability_run_config(openrouter_llm, capability_tools, mock_registry):
     return AgentRunConfig(
         llm=openrouter_llm,
         system_prompt=(
-            f"Today's date is {_TODAY}. "
+            f"Today's date is {today_str}. "
             "You are a helpful assistant. "
             "When asked to read a file, use read_file immediately. "
             "When asked about current prices, news, or events, always use search_web or search_news "
