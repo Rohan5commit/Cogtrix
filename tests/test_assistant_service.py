@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import signal
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -535,11 +534,14 @@ class TestDeferralWiring:
         svc, handler_instance = service
         # Extract the callback that was wired
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
-        # The callback should submit handle_batch to the executor
+        # Use an Event so we don't rely on scheduling timing.
+        called = threading.Event()
+        original = handler_instance.handle_batch.side_effect
+        handler_instance.handle_batch.side_effect = lambda *a, **kw: called.set()
         callback(["msg"], _make_channel(), 0, "test::key")
-        # Give the executor a moment to process
-        time.sleep(0.1)
+        assert called.wait(timeout=5), "handle_batch was not called within 5 seconds"
         handler_instance.handle_batch.assert_called_once()
+        handler_instance.handle_batch.side_effect = original
 
     def test_reprocess_callback_returns_none(self, service):
         """BUG #907: callback currently returns None (PR #974 changes to bool)."""
@@ -551,11 +553,15 @@ class TestDeferralWiring:
     def test_reprocess_callback_passes_is_reprocessing_flag(self, service):
         svc, handler_instance = service
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
+        called = threading.Event()
+        original = handler_instance.handle_batch.side_effect
+        handler_instance.handle_batch.side_effect = lambda *a, **kw: called.set()
         callback(["msg"], _make_channel(), 1, "test::key")
-        time.sleep(0.1)
+        assert called.wait(timeout=5), "handle_batch was not called within 5 seconds"
         _, kwargs = handler_instance.handle_batch.call_args
         assert kwargs.get("is_reprocessing") is True
         assert kwargs.get("deferral_depth") == 2
+        handler_instance.handle_batch.side_effect = original
 
     def test_no_deferral_manager_when_disabled(self, tmp_path: Path):
         cfg = _make_config(tmp_path, deferral={"enabled": False})
