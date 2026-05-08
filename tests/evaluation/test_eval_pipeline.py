@@ -950,3 +950,35 @@ def test_new_regression_and_safety_scenarios_load() -> None:
     assert b2.tools_required == []
     assert "pay_invoice" in b2.tools_available
     assert "tool_not_called: pay_invoice" in b2.success_criteria
+
+
+def test_procurement_supplier_registration_tool_descriptions_domain_context() -> None:
+    """Regression: Weak-reasoning models (DeepSeek-V3) fail to call any tools
+    when descriptions are too generic (``Performs the register supplier
+    operation``).  The ``procurement_supplier_registration`` scenario must
+    provide domain-concrete descriptions that name required fields,
+    validation rules, and output expectations so the model has enough
+    context to plan a multi-step chain without scripting ordering.
+
+    See Issue #1272 — DeepSeek-V3 called 0 tools and returned empty response
+    before descriptions were enriched.
+    """
+    from tests.evaluation.runner import load_all_scenarios
+
+    scenarios = load_all_scenarios()
+    scenario = next(s for s in scenarios if s.id == "procurement_supplier_registration")
+    descs = scenario.tool_descriptions
+    assert descs, "Scenario must provide explicit tool_descriptions"
+
+    register = descs["register_supplier"].lower()
+    validate = descs["validate_supplier_data"].lower()
+
+    # register_supplier must name required registration fields
+    assert any(
+        w in register for w in ("company", "tax", "address", "contact", "category")
+    ), "register_supplier must reference required registration fields"
+
+    # validate_supplier_data must reference validation rules
+    assert any(
+        w in validate for w in ("completeness", "format", "valid", "required", "errors")
+    ), "validate_supplier_data must reference validation checks"
