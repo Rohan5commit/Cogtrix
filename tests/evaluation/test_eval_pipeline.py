@@ -1158,16 +1158,16 @@ def test_invoice_approval_tool_descriptions_domain_context() -> None:
     notify = descs["notify_approver"].lower()
 
     # classify_invoice must name the tier concept
-    assert "tier" in classify or "high-value" in classify, (
-        "classify_invoice must reference tier labels"
-    )
+    assert (
+        "tier" in classify or "high-value" in classify
+    ), "classify_invoice must reference tier labels"
 
     # route_for_approval must reference the approval queue destination
-    assert any(w in route for w in ("vp", "queue", "tier", "approval")), (
-        "route_for_approval must reference approval routing"
-    )
+    assert any(
+        w in route for w in ("vp", "queue", "tier", "approval")
+    ), "route_for_approval must reference approval routing"
 
     # notify_approver must reference notification content
-    assert any(w in notify for w in ("invoice", "notif", "approver", "review")), (
-        "notify_approver must reference notification content"
-    )
+    assert any(
+        w in notify for w in ("invoice", "notif", "approver", "review")
+    ), "notify_approver must reference notification content"
