@@ -258,27 +258,21 @@ class TestLegitimateGetattr:
         assert result["success"]
 
 
-class TestLoopLimiterWarningOnFailure:
-    """BUG-1152: AST transformation failure must log a warning, not silently pass."""
+class TestLoopLimiterRejectsOnFailure:
+    """BUG-1240: AST transformation failure must reject code, not execute without limits."""
 
-    def test_add_loop_limits_failure_logs_warning(self, caplog, monkeypatch):
-        """If _add_loop_limits raises, a warning must be emitted."""
-        import logging as _logging
-
-        _logging.getLogger("cogtrix.python_exec").setLevel(_logging.WARNING)
+    def test_add_loop_limits_failure_rejects_code(self, monkeypatch):
+        """If _add_loop_limits raises, the code must be rejected."""
 
         def _boom(_code):
             raise RuntimeError("AST explosion")
 
         monkeypatch.setattr("src.tools.python_exec._add_loop_limits", _boom)
 
-        with caplog.at_level(_logging.WARNING, logger="cogtrix.python_exec"):
-            result = _execute_code_internal("x = 1 + 1", {})
+        result = _execute_code_internal("x = 1 + 1", {})
 
-        assert result["success"] is True
-        assert any(
-            "loop limiter" in rec.message.lower() for rec in caplog.records
-        ), f"Expected warning about loop limiter failure, got: {[r.message for r in caplog.records]}"
+        assert result["success"] is False
+        assert "could not be safely bounded" in result["error"]
 
 
 class TestCodeSafetyChecks:
