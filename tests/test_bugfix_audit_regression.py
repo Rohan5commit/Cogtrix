@@ -918,7 +918,10 @@ class TestWarmSessionPopulatesOriginals:
             config=None,
             tool_registry=SimpleNamespace(tools=available_tools),
         )
-        memory_manager = SimpleNamespace(set_llm=lambda llm: None)
+        memory_manager = SimpleNamespace(
+            set_llm=lambda llm: None,
+            configure_compression=lambda *a, **k: None,
+        )
 
         async def _run() -> None:
             with (
