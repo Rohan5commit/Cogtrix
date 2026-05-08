@@ -1052,11 +1052,11 @@ def _execute_code_internal(
     # Apply loop iteration limits
     try:
         transformed_code = _add_loop_limits(transformed_code)
-    except Exception:  # noqa: BLE001  # nosec B110
-        _logger.warning(
-            "Loop limiter AST transformation failed; executing code without iteration limits. "
-            "Subprocess timeout (30s) still applies."
-        )
+    except Exception:
+        return {
+            "success": False,
+            "error": "Code contains complex loop structures that could not be safely bounded",
+        }
 
     # Create restricted globals with context
     restricted_globals: dict[str, Any] = {
