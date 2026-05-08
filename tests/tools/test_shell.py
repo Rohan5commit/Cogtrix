@@ -263,6 +263,16 @@ class TestCommandSubstitutionBlocked:
         assert "$5" in result
         assert "blocked" not in result.lower()
 
+    def test_process_substitution_read_blocked(self) -> None:
+        """Process substitution <() must be rejected (issue #1238)."""
+        result = shell.execute_shell_command("cat <(echo test)")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
+    def test_process_substitution_write_blocked(self) -> None:
+        """Process substitution >() must be rejected (rare but possible)."""
+        result = shell.execute_shell_command("cat >() 2>/dev/null || true")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
 
 class TestExecuteShellCommandTimeoutBounds:
     """Test timeout validation and clamping."""
