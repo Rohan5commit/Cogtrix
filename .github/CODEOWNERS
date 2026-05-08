@@ -5,6 +5,10 @@
 # This overrides the * rule above for .github/.
 .github/ @NorthlandPositronics/devops
 
+# DevOps also owns the Gate 2 LLM evaluation tests.
+# This gates (continue-on-error: false) so changes need DevOps review.
+tests/evaluation/ @NorthlandPositronics/devops
+
 # Release-please updates this file automatically — no approval required.
 # This overrides the .github/ rule above for this specific file.
 .github/release/.release-please-manifest.json

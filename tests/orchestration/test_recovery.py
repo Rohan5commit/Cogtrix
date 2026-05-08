@@ -12,9 +12,13 @@ from src.orchestration.nodes.recovery import (
 class _DummyLogger:
     def __init__(self) -> None:
         self.warnings: list[tuple[object, ...]] = []
+        self.infos: list[tuple[object, ...]] = []
 
     def warning(self, *args: object) -> None:
         self.warnings.append(args)
+
+    def info(self, *args: object) -> None:
+        self.infos.append(args)
 
 
 def _state(message_id: str = "msg-1") -> dict:
@@ -46,8 +50,12 @@ class TestHandlePhantomNode:
         assert phantom_count[0] == 4
         assert len(result["messages"]) == 2
         assert result["messages"][0] == RemoveMessage(id="p2")
+        # The give-up branch now synthesizes from accumulated state instead
+        # of returning the hard-coded "persistent formatting issues" message.
+        # With no accumulated checkpoints / tool results, the fallback is the
+        # polite "rephrase the question" prompt.
         assert isinstance(result["messages"][1], AIMessage)
-        assert "persistent formatting issues" in result["messages"][1].content
+        assert "rephrase" in result["messages"][1].content.lower()
 
 
 class TestHandleActionIntentNode:
@@ -80,4 +88,11 @@ class TestHandleActionIntentNode:
         result = node(_state("a2"))
 
         assert action_intent_count[0] == 4
-        assert result["messages"] == []
+        # Previously returned [] which let the model's stuck-thinking output
+        # stand as the user-facing response.  After the May 2026 user
+        # disaster fix, the give-up branch synthesizes a clean answer from
+        # accumulated state; with no checkpoints the polite fallback fires.
+        assert len(result["messages"]) == 2
+        assert result["messages"][0] == RemoveMessage(id="a2")
+        assert isinstance(result["messages"][1], AIMessage)
+        assert "rephrase" in result["messages"][1].content.lower()

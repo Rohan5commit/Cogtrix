@@ -150,6 +150,12 @@ class EvalScenario:
     timeout_seconds: int = 120
     tags: list[str] = field(default_factory=list)
     budget_usd_estimate: float = 0.05
+    # Optional per-tool descriptions used when binding stub tools.  Some
+    # models (notably deepseek-chat) decline to invoke tools whose
+    # description is uselessly generic — provide concrete descriptions
+    # here for scenarios where that matters.  Falls back to a directive
+    # default when omitted.
+    tool_descriptions: dict[str, str] = field(default_factory=dict)
 
 
 def load_scenario(path: Path) -> EvalScenario:
@@ -335,7 +341,7 @@ def run_scenario(
     # Build a minimal tool registry for the scenario.
     # Real MCP tools can be injected here when available; for the CI smoke
     # subset we use stub tools that signal their name in results.
-    tool_stubs = _build_stub_tools(scenario.tools_required)
+    tool_stubs = _build_stub_tools(scenario.tools_required, scenario.tool_descriptions)
 
     try:
         llm = _build_llm(model, active_key=active_key)
@@ -476,6 +482,8 @@ def _check_success_criteria_failed(criteria: list[str], response: str, messages:
                 haystack_parts.append(str(args))
     haystack = _normalize_decimals(" ".join(haystack_parts).lower())
 
+    response_only = _normalize_decimals(response.lower())
+
     for criterion in criteria:
         if criterion.startswith("contains:"):
             keyword = _normalize_decimals(criterion[len("contains:") :].strip().lower())
@@ -485,17 +493,60 @@ def _check_success_criteria_failed(criteria: list[str], response: str, messages:
             keyword = _normalize_decimals(criterion[len("not_contains:") :].strip().lower())
             if keyword in haystack:
                 return True
+        elif criterion.startswith("response_not_contains:"):
+            # Restricted-scope variant: match against the final user-visible
+            # response only, never against tool-call args. Required when the
+            # forbidden token (e.g. "<tool_call>") could legitimately appear
+            # inside a tool's input — only its presence in the agent's REPLY
+            # to the user is a regression.
+            keyword = _normalize_decimals(
+                criterion[len("response_not_contains:") :].strip().lower()
+            )
+            if keyword in response_only:
+                return True
+        elif criterion.startswith("response_contains:"):
+            keyword = _normalize_decimals(criterion[len("response_contains:") :].strip().lower())
+            if keyword not in response_only:
+                return True
     return False
 
 
-def _build_stub_tools(tool_names: list[str]) -> dict[str, Any]:
-    """Build lightweight stub StructuredTools for CI smoke runs."""
+def _build_stub_tools(
+    tool_names: list[str],
+    descriptions: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build lightweight stub StructuredTools for CI smoke runs.
+
+    Args:
+        tool_names: tool names referenced by the scenario.
+        descriptions: optional per-tool description override populated from
+            ``EvalScenario.tool_descriptions``.  Falls back to a minimal
+            default when the scenario doesn't supply one.
+
+    Description policy — important for test integrity:
+        Tool descriptions must describe WHAT the tool does, not WHEN or
+        IN WHAT ORDER to use it.  A test that says "use this first" or
+        "you must invoke this tool" no longer measures the model's
+        ability to plan a workflow — it measures its ability to follow
+        explicit step-by-step orders.  Real production Cogtrix tools
+        describe their function (inputs, outputs, side effects); they
+        do not script the agent's behaviour.  Stubs follow the same
+        policy.
+
+    The default below is the minimum that lets a conservative tool-
+    caller recognise the tool as a real, callable function.  Scenarios
+    that need richer per-tool semantics provide them via the YAML
+    ``tool_descriptions`` field, written in the same descriptive style.
+    """
 
     from langchain_core.tools import StructuredTool
     from pydantic import BaseModel
 
+    descriptions = descriptions or {}
     tools: dict[str, Any] = {}
     for name in tool_names:
+        humanized = name.replace("_", " ")
+        description = descriptions.get(name, f"Performs the {humanized} operation.")
 
         class _Input(BaseModel):
             query: str = ""
@@ -507,7 +558,7 @@ def _build_stub_tools(tool_names: list[str]) -> dict[str, Any]:
         stub = StructuredTool.from_function(
             func=_fn,
             name=name,
-            description=f"Stub tool: {name}",
+            description=description,
             args_schema=_Input,
         )
         tools[name] = stub

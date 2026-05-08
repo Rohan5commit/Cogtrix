@@ -132,7 +132,10 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   test-api:
     name: Test API integration (Python 3.13)
-    needs: [filter, test]
+    # gate2 is in needs so the 40-min API integration suite never starts
+    # when the Gate 2 LLM smoke eval has already failed.  Active cancel
+    # in the gate2 job (steps below) handles the rarer in-flight case.
+    needs: [filter, test, gate2]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -213,6 +216,12 @@ jobs:
   gate2:
     name: Gate 2 — LLM smoke eval
     needs: [filter, gate1]
+    # actions:write is required so the cancel-on-failure step below can
+    # invoke the Actions API to abort sibling jobs (test, test-api,
+    # docker) that may already be running in parallel when Gate 2 fails.
+    permissions:
+      contents: read
+      actions: write
     if: >
       needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
@@ -228,10 +237,14 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Quarantined — Gate 2 is advisory while we stabilise LLM-judge variance and
-    # provider latency.  Failures are logged but do not block the merge pipeline.
-    # See issue #1124 for the stabilisation plan.
-    continue-on-error: true
+    # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
+    # calling, recovery synthesis, content sanitisation) MUST be caught
+    # before they reach users — see PR #1255 / the May 2026 user UX
+    # disaster for why advisory mode is no longer acceptable.  If a
+    # specific model proves persistently flaky on stable code, remove
+    # it from the smoke set in tests/evaluation/models.yaml; do not
+    # restore continue-on-error: true.
+    continue-on-error: false
     env:
       # Keys tried in priority order — first present and valid key wins.
       # See tests/evaluation/runner.py:_KEY_PRIORITY for the fallback chain.
@@ -257,6 +270,20 @@ jobs:
 
       - name: Run Gate 2 smoke scenarios and log scores
         run: uv run python -m tests.evaluation.ci_gate2
+
+      - name: Cancel sibling jobs on Gate 2 failure
+        # Active cancel: when Gate 2 fails we don't want test, test-api,
+        # docker, or anything else still in flight to keep burning CI
+        # capacity.  Calls the Actions API to cancel the entire run.
+        # The dependency reordering above means test-api won't START
+        # after a Gate 2 failure; this step handles already-running
+        # siblings (test, docker).  No-op on the happy path.
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "::notice::Gate 2 failed — cancelling workflow run to free CI capacity"
+          gh run cancel "${{ github.run_id }}" --repo "${{ github.repository }}"
 
   # ─────────────────────────────────────────────────────────────
   # 6. Live LLM tests — release branches and manual triggers only.
