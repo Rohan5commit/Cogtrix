@@ -173,3 +173,57 @@ class OrgAuditLog(BaseModel):
         "",
         description="Human-readable note about audit log availability.",
     )
+
+
+class ImpersonateRequest(BaseModel):
+    """Request body to start an impersonation session."""
+
+    user_id: str = Field(
+        ...,
+        description="UUID of the organization member to impersonate.",
+    )
+    reason: str = Field(
+        ...,
+        min_length=1,
+        max_length=512,
+        description="Business reason for impersonation (audited).",
+    )
+    duration_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=120,
+        description="Impersonation session lifetime in minutes (default 30, max 120).",
+    )
+
+
+class ImpersonateResponse(BaseModel):
+    """Response when an impersonation session is created successfully."""
+
+    impersonation_token: str = Field(
+        ...,
+        description="JWT to use for subsequent requests as the impersonated user.",
+    )
+    expires_at: datetime = Field(..., description="UTC timestamp when the session expires.")
+    impersonated_user_id: str = Field(..., description="UUID of the impersonated user.")
+    org_id: str = Field(..., description="UUID of the target organization.")
+
+    _ensure_expires_utc = field_validator("expires_at", mode="before")(ensure_utc)
+
+
+class AuditLogEntryOut(BaseModel):
+    """Single audit log entry for compliance export."""
+
+    id: str = Field(..., description="UUID of the audit entry.")
+    actor_id: str = Field(..., description="UUID of the user who performed the action.")
+    impersonated_by: str | None = Field(
+        default=None, description="UUID of the superadmin if this was an impersonated action."
+    )
+    action: str = Field(..., description="Action code (e.g., impersonation.start).")
+    resource_type: str = Field(..., description="Type of resource affected.")
+    resource_id: str | None = Field(default=None, description="UUID of the affected resource.")
+    details: dict[str, Any] | None = Field(
+        default=None, description="Structured details about the action."
+    )
+    created_at: datetime = Field(..., description="UTC timestamp of the action.")
+
+    _ensure_created_utc = field_validator("created_at", mode="before")(ensure_utc)
