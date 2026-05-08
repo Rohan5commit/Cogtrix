@@ -5,6 +5,7 @@ import socket
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from src.tools.http_request import (
     _BLOCKED_HEADERS,
@@ -123,6 +124,22 @@ class TestIsBlockedIp:
 
     def test_public_ip_not_blocked(self) -> None:
         assert _is_blocked_ip("93.184.216.34") is False
+
+    def test_multicast_ipv4_224_0_0_1(self) -> None:
+        """Multicast IPv4 addresses must be blocked."""
+        assert _is_blocked_ip("224.0.0.1") is True
+
+    def test_multicast_ipv4_239_255_255_255(self) -> None:
+        """Multicast IPv4 addresses must be blocked."""
+        assert _is_blocked_ip("239.255.255.255") is True
+
+    def test_multicast_ipv6_ff02_1(self) -> None:
+        """Multicast IPv6 addresses must be blocked."""
+        assert _is_blocked_ip("ff02::1") is True
+
+    def test_multicast_ipv6_ff0e(self) -> None:
+        """Multicast IPv6 addresses must be blocked."""
+        assert _is_blocked_ip("ff0e::1234") is True
 
     def test_invalid_string_returns_false(self) -> None:
         assert _is_blocked_ip("not-an-ip") is False
@@ -289,6 +306,60 @@ class TestDnsPinning:
         assert result is final_response
         # _validate_url must have been called for the redirect target
         assert any("final" in url for url in pinned_calls)
+
+
+class TestConnectionErrorSanitization:
+    """Tests for ConnectionError message sanitization (issues #1244, #1245)."""
+
+    def test_http_get_connection_error_no_hostname_leak(self) -> None:
+        """http_get returns sanitized error without raw hostname/IP."""
+        from unittest.mock import patch
+
+        with (
+            patch("src.tools.http_request.REQUESTS_AVAILABLE", True),
+            patch(
+                "src.tools.http_request._validate_url",
+                return_value=(True, "", "93.184.216.34"),
+            ),
+            patch(
+                "src.tools.http_request._check_recent_failure",
+                return_value=None,
+            ),
+            patch(
+                "src.tools.http_request._follow_redirects",
+                side_effect=requests.exceptions.ConnectionError("Connection to evil.com failed"),
+            ),
+        ):
+            result = http_get("https://evil.com/")
+        assert "Connection failed" in result
+        assert "evil.com" not in result
+        assert "93.184.216.34" not in result
+
+    def test_http_post_connection_error_no_hostname_leak(self) -> None:
+        """http_post returns sanitized error without raw hostname/IP."""
+        from unittest.mock import patch
+
+        with (
+            patch("src.tools.http_request.REQUESTS_AVAILABLE", True),
+            patch(
+                "src.tools.http_request._validate_url",
+                return_value=(True, "", "10.0.0.5"),
+            ),
+            patch(
+                "src.tools.http_request._check_recent_failure",
+                return_value=None,
+            ),
+            patch(
+                "src.tools.http_request._follow_redirects",
+                side_effect=requests.exceptions.ConnectionError(
+                    "Connection refused by internal.host"
+                ),
+            ),
+        ):
+            result = http_post("http://internal.host/api", data='{"key": "value"}')
+        assert "Connection failed" in result
+        assert "internal.host" not in result
+        assert "10.0.0.5" not in result
 
 
 class TestParseHeaders:
