@@ -6,6 +6,7 @@ exercise the actual runtime behavior of the spinner.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import threading
@@ -247,6 +248,10 @@ class TestContextManagement:
 class TestTTYDetection:
     """Test _tty_output_enabled() detection logic."""
 
+    @pytest.mark.skipif(
+        os.environ.get("CI") == "true",
+        reason="CI runners have no TTY",
+    )
     def test_tty_enabled_when_stdout_is_tty(self) -> None:
         """_tty_output_enabled() returns True when stdout.isatty() is True."""
         # Remove NO_COLOR so it doesn't short-circuit (CI runners often set it)
@@ -274,6 +279,10 @@ class TestTTYDetection:
         ):
             assert ActivityIndicator._tty_output_enabled() is False
 
+    @pytest.mark.skipif(
+        os.environ.get("CI") == "true",
+        reason="CI runners have no TTY",
+    )
     def test_tty_enabled_with_force_color_env(self) -> None:
         """_tty_output_enabled() returns True when FORCE_COLOR is set."""
         # Remove NO_COLOR so it doesn't short-circuit before FORCE_COLOR is checked
