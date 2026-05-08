@@ -824,10 +824,11 @@ class TestMCPEndpoints:
             config.mcp_servers = {
                 "srv1": {"command": "python", "args": [], "requires_confirmation": True}
             }
-            resp = client.delete(
-                "/api/v1/mcp/servers/srv1",
-                headers={"Authorization": f"Bearer {admin_token}"},
-            )
+            with patch("src.api.routes.mcp._persist_mcp_servers"):
+                resp = client.delete(
+                    "/api/v1/mcp/servers/srv1",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                )
         assert resp.status_code == 204
 
     def test_list_mcp_servers_requires_auth(self) -> None:
