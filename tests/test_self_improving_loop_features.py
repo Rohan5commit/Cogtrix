@@ -587,7 +587,7 @@ def _make_live_session():
     ss.denials = set()
     ss.loaded_tools = set()
     ss.pinned_tools = set()
-    ss.approvals = set()
+    ss.reset_approvals()
     ss.all_tool_originals = {}
 
     live = MagicMock()
@@ -800,7 +800,7 @@ class TestSessionCreateWithTools:
         ss = MagicMock()
         ss.loaded_tools = set()
         ss.pinned_tools = set()
-        ss.approvals = set()
+        ss.reset_approvals()
         ss.all_tool_originals = {}
         ss.denials = set()
         # PR #1208: use lock-protected methods instead of direct set mutation
@@ -850,7 +850,7 @@ class TestSessionCreateWithTools:
         ss = MagicMock()
         ss.loaded_tools = set()
         ss.pinned_tools = set()
-        ss.approvals = set()
+        ss.reset_approvals()
         ss.all_tool_originals = {}
         ss.denials = set()
 
@@ -882,7 +882,7 @@ class TestSessionCreateWithTools:
         ss = MagicMock()
         ss.loaded_tools = set()
         ss.pinned_tools = set()
-        ss.approvals = set()
+        ss.reset_approvals()
         ss.all_tool_originals = {}
         ss.denials = set()
         # PR #1208: use lock-protected methods instead of direct set mutation

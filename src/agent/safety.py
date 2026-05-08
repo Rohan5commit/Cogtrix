@@ -13,7 +13,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from src.common.types import SessionState
 from src.logging_config import get_logger
 
 log = get_logger()
@@ -23,8 +22,8 @@ log = get_logger()
 # C:\Users\user\file with <path>.
 _ABS_PATH_RE = re.compile(
     r"(?:"
-    r"(?:^|(?<=[\s/]))(?:/[a-zA-Z0-9_.@-]+)+"  # POSIX absolute path
-    r"|(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*)"
+    r"(?:^|(?<=[\s/]))(?:/[a-zA-Z0-9_.@-]+)+"  # POSIX absolute path (/tmp, /etc, /home/user/...)
+    r"|(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*)"  # Windows path
     r")"
 )
 
@@ -101,7 +100,7 @@ class ConfirmationUI(Protocol):
         self, tool_name: str, tool_input: dict, last_keys: frozenset[str], preview_limit: int
     ) -> None: ...
 
-    def read_choice(self) -> str: ...
+    def read_choice(self) -> str | None: ...
 
     def show_message(self, message: str, style: str) -> None: ...
 
@@ -129,18 +128,8 @@ LAST_KEYS: frozenset[str] = frozenset({"content", "body", "text", "code", "data"
 
 _confirmation_lock = threading.Lock()
 
-
-def _get_confirmation_lock() -> threading.Lock:
-    """Return the shared confirmation lock to protect the approvals set."""
-    return _confirmation_lock
-
-
 _DIFF_TOOL_NAMES = frozenset({"write_file", "patch_file"})
 _GIT_WRITE_TOOLS = _DIFF_TOOL_NAMES  # tools eligible for git-native auto-commit
-
-
-class DiffComputationError(Exception):
-    """Raised when diff computation fails for a tool operation."""
 
 
 def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]] | None:
@@ -201,11 +190,9 @@ def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]
                 )
             )
             return (path_str, diff) if diff else None
-    except DiffComputationError:
-        raise
     except Exception as exc:  # noqa: BLE001
-        log.error("_compute_file_diff failed for tool %r: %s", tool_name, exc)
-        raise DiffComputationError(f"Diff computation failed for {tool_name}: {exc}") from exc
+        log.warning("_compute_file_diff failed for tool %r: %s", tool_name, exc)
+        return None
     return None
 
 
@@ -219,10 +206,11 @@ def run_confirmation_prompt(
     """Display a confirmation prompt via *ui* and return the user's decision."""
     ui.render_prompt(tool_name, tool_input, last_keys, preview_limit)
     while True:
-        choice_raw = ui.read_choice()
-        if choice_raw is None:
+        raw = ui.read_choice()
+        if raw is None:
+            log.warning("read_choice returned None for tool '%s' — denying once", tool_name)
             return ConfirmationResult.DENIED_ONCE
-        choice = choice_raw.strip().lower()
+        choice = raw.strip().lower()
         if choice in ("a", "all"):
             return ConfirmationResult.APPROVED_SESSION
         elif choice in ("y", "yes", ""):
@@ -289,6 +277,8 @@ def create_safe_tool_wrapper(
     except ImportError:
         return tool
 
+    from src.orchestration.session_state import SessionState
+
     ss = session_state if session_state is not None else SessionState()
     original_func = getattr(tool, "func", None) or getattr(tool, "invoke", None) or tool._run
 
@@ -304,58 +294,36 @@ def create_safe_tool_wrapper(
                             ui.pause_spinner()
                         except Exception:
                             pass
-                    # Phase 1: fast state checks under lock
-                    need_prompt = False
-                    with _get_confirmation_lock():
+                    with _confirmation_lock:
                         if ss.is_denied(tool_name):
                             return "User denied execution"
-                        if tool_name in ss.get_approvals_snapshot():
+                        if tool_name in approvals:
                             pass
                         else:
-                            need_prompt = True
-
-                    # Phase 2: slow I/O outside lock
-                    if need_prompt:
-                        if ui is None:
-                            log.warning(
-                                "Tool '%s' requires confirmation but no UI is available"
-                                " — denying silently",
-                                tool_name,
-                            )
-                            return "User denied execution"
-
-                        if kwargs:
-                            tool_input = kwargs
-                        else:
-                            tool_input = args[0] if args else {}
-
-                        # Show diff preview for file-write tools
-                        if tool_name in _DIFF_TOOL_NAMES:
-                            try:
-                                diff_result = _compute_file_diff(tool_name, tool_input)
-                            except DiffComputationError as exc:
-                                log.error("Diff computation failed for %s: %s", tool_name, exc)
-                                ui.show_message(
-                                    f"⚠ Warning: Diff computation failed for '{tool_name}' - "
-                                    "proceed with caution",
-                                    "yellow",
+                            if ui is None:
+                                log.warning(
+                                    "Tool '%s' requires confirmation but no UI is available"
+                                    " — denying silently",
+                                    tool_name,
                                 )
-                                diff_result = None
-
-                            if diff_result is not None:
-                                _diff_path, _diff_lines = diff_result
-                                ui.show_diff_preview(_diff_path, _diff_lines)
-
-                        result = run_confirmation_prompt(tool_name, tool_input, ui)
-
-                        # Phase 3: commit decision under lock
-                        with _get_confirmation_lock():
-                            if ss.is_denied(tool_name):
                                 return "User denied execution"
-                            if tool_name in ss.get_approvals_snapshot():
-                                pass
-                            elif result == ConfirmationResult.APPROVED_SESSION:
-                                ss.add_approval(tool_name)
+
+                            if kwargs:
+                                tool_input = kwargs
+                            else:
+                                tool_input = args[0] if args else {}
+
+                            # Show diff preview for file-write tools
+                            if tool_name in _DIFF_TOOL_NAMES:
+                                diff_result = _compute_file_diff(tool_name, tool_input)
+                                if diff_result is not None:
+                                    _diff_path, _diff_lines = diff_result
+                                    ui.show_diff_preview(_diff_path, _diff_lines)
+
+                            result = run_confirmation_prompt(tool_name, tool_input, ui)
+
+                            if result == ConfirmationResult.APPROVED_SESSION:
+                                approvals.add(tool_name)
                                 ui.show_message(
                                     f"✓ Approved '{tool_name}' for this session", "green"
                                 )

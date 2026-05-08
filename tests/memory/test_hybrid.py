@@ -1,5 +1,6 @@
 """Tests for hybrid memory: summarization + vector recall."""
 
+import threading
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -103,23 +104,63 @@ class TestGenerateSummary:
         result = generate_summary(mock_llm, msgs, existing_summary="existing")
         assert result == "existing"
 
-    def test_returns_existing_on_llm_timeout(self):
-        import time
-        from unittest.mock import patch
+    def test_generate_summary_returns_quickly_on_hung_llm(self, monkeypatch):
+        """generate_summary must not block indefinitely when llm.invoke hangs.
+
+        Regression guard: a naive implementation that calls llm.invoke() without
+        a timeout wrapper will block this test's join() for the full hang
+        duration and the outer assert will fire.  The fix must ensure the call
+        returns (with the existing_summary fallback) within a bounded time.
+
+        This test will be RED before a timeout fix lands in summarizer.py and
+        GREEN once generate_summary wraps llm.invoke in an executor with a
+        real timeout and does NOT use ``with ThreadPoolExecutor(...) as pool:``
+        (which overrides pool.shutdown(wait=False) and blocks anyway).
+        """
+        import src.memory.summarizer as _summarizer_mod
+
+        # Shorten the module timeout so the test completes in < 3 s.
+        monkeypatch.setattr(_summarizer_mod, "_SUMMARIZE_TIMEOUT_SECONDS", 0.5)
+
+        # Block that never resolves — simulates a hung LLM call.
+        _never = threading.Event()
+
+        def _hang(*_args, **_kwargs):
+            _never.wait(timeout=10)  # blocks up to 10 s inside the thread
+            return MagicMock(content="late response")
 
         mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = _hang
 
-        def _slow_invoke(_prompt) -> MagicMock:
-            time.sleep(2)
-            return MagicMock(content="summary")
+        msgs = [
+            HumanMessage(content="Tell me something interesting."),
+            AIMessage(content="Here is a fact."),
+        ]
 
-        mock_llm.invoke.side_effect = _slow_invoke
+        result_holder: list = []
+        exc_holder: list = []
 
-        msgs = [HumanMessage(content="Hello")]
-        with patch("src.memory.summarizer._SUMMARIZE_TIMEOUT_SECONDS", 0.1):
-            result = generate_summary(mock_llm, msgs, existing_summary="existing")
+        def _run():
+            try:
+                result_holder.append(
+                    generate_summary(mock_llm, msgs, existing_summary="prior summary")
+                )
+            except Exception as exc:  # noqa: BLE001
+                exc_holder.append(exc)
 
-        assert result == "existing"
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
+        t.join(timeout=3)
+
+        assert not t.is_alive(), (
+            "generate_summary blocked for > 3 s with a hung LLM — "
+            "the function must apply a timeout to llm.invoke() and return early"
+        )
+        assert not exc_holder, f"generate_summary raised an unexpected exception: {exc_holder[0]}"
+        assert result_holder, "generate_summary returned no result"
+        assert (
+            result_holder[0] == "prior summary"
+        ), f"Expected existing_summary fallback on timeout, got {result_holder[0]!r}"
 
 
 class TestDistillSummary:
@@ -142,7 +183,6 @@ class TestDistillSummary:
 
     def test_returns_empty_list_on_llm_timeout(self):
         import time
-        from unittest.mock import patch
 
         mock_llm = MagicMock()
 
@@ -173,7 +213,6 @@ class TestDistillSummary:
         """
         import threading
         import time
-        from unittest.mock import patch
 
         mock_llm = MagicMock()
         stop_event = threading.Event()
@@ -501,6 +540,8 @@ class TestHybridPersistence:
         assert mgr2._summary_last_updated_at == expired_at
 
     def test_run_slow_path_refreshes_summary_timestamp(self, tmp_path):
+        from datetime import UTC, datetime
+
         store = JsonFileMemoryStore(base_dir=str(tmp_path))
         mgr = ConversationMemoryManager(store, "slow-path", {"working_memory_size": 4})
         mgr.set_llm(MagicMock())
