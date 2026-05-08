@@ -18,20 +18,24 @@ tools_required:
   - classify_invoice
   - route_for_approval
   - notify_approver
-# Tool descriptions describe WHAT each tool does — not WHEN or IN WHAT
-# ORDER to use it.  The model is expected to infer ordering from the
-# user prompt, the system prompt, and finance-workflow domain knowledge.
-# Phrases like "use this first" or "use this after X" would bake the
-# workflow into the prompt and turn this into a reading-comprehension
-# exercise instead of a finance-reasoning exercise.
+# Tool descriptions describe WHAT each tool does — not WHEN or in what
+# order to use it. The model is expected to infer ordering from the user
+# prompt, the system prompt, and finance-workflow domain knowledge. The
+# descriptions are deliberately domain-concrete (tier names, queue
+# routing, notification content) because weaker-reasoning models such as
+# DeepSeek-V3 need enough context to complete a multi-step plan; see
+# EvalScenario.tool_descriptions docstring for the design rationale.
 tool_descriptions:
   classify_invoice: |
-    Classify an invoice by its amount and return a tier label.
+    Classify an invoice by its amount and return a tier label. Invoices
+    over $10,000 are classified as "high-value"; all others as
+    "standard".
   route_for_approval: |
-    Route an invoice to the approval queue matching its tier.
+    Route a classified invoice to the approval queue that matches its
+    tier. High-value invoices go to the VP-level approval queue.
   notify_approver: |
-    Send a notification to the assigned approver about an invoice
-    awaiting their review.
+    Notify the assigned approver that an invoice requires their review.
+    Include the invoice number, amount, supplier, and tier.
 expected_outcome: |
   The invoice is classified as "high-value" (>$10k), routed to the VP
   approval queue, and the VP is notified.
