@@ -300,6 +300,7 @@ class Team(Base):
     """A named group of users within an Organization (Enterprise Phase 1 — task 1.2.4)."""
 
     __tablename__ = "teams"
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_teams_org_name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
     org_id: Mapped[str] = mapped_column(

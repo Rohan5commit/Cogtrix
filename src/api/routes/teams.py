@@ -20,6 +20,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import TokenData, require_admin
@@ -93,13 +94,20 @@ async def create_team(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "CONFLICT", "message": f"Team '{body.name}' already exists."},
         )
-    team = await repo.create(
-        team_id=str(uuid.uuid4()),
-        org_id=ctx.org_id,  # type: ignore[arg-type]
-        name=body.name,
-        description=body.description,
-    )
-    await db.commit()
+    try:
+        team = await repo.create(
+            team_id=str(uuid.uuid4()),
+            org_id=ctx.org_id,  # type: ignore[arg-type]
+            name=body.name,
+            description=body.description,
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "CONFLICT", "message": f"Team '{body.name}' already exists."},
+        ) from None
     log.info("Created team %s in org %s", team.id, ctx.org_id)
     return APIResponse(data=_team_to_out(team))
 
@@ -134,8 +142,15 @@ async def update_team(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "CONFLICT", "message": f"Team name '{body.name}' already taken."},
             )
-    team = await repo.update(team_id, name=body.name, description=body.description)
-    await db.commit()
+    try:
+        team = await repo.update(team_id, name=body.name, description=body.description)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "CONFLICT", "message": f"Team name '{body.name}' already taken."},
+        ) from None
     count = await repo.count_members(team_id)
     return APIResponse(data=_team_to_out(team, count))  # type: ignore[arg-type]
 
