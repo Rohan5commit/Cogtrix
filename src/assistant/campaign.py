@@ -204,6 +204,7 @@ class CampaignManager:
         self._lock = threading.RLock()
         self._handler: Any = None  # Set via set_handler()
         self._channels: dict[str, Any] = {}  # Set via set_channels()
+        self._executor: Any = None  # Set via set_executor()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._load()
@@ -215,6 +216,9 @@ class CampaignManager:
 
     def set_channels(self, channels: dict[str, Any]) -> None:
         self._channels = channels
+
+    def set_executor(self, executor: Any) -> None:
+        self._executor = executor
 
     # -- Persistence --------------------------------------------------------
 
@@ -319,29 +323,86 @@ class CampaignManager:
             with self._lock:
                 target.status = "active"
 
-            try:
-                framed = f"[Campaign outbound — goal: {goal}]\n{instructions}"
-                _response, msg_id = self._handler.handle_outbound(
-                    contact_name=target.contact_name,
-                    instructions=framed,
-                    channel=channel_obj,
-                    chat_id=target.chat_id,
+            if self._executor is None:
+                # Fallback: run synchronously if no executor configured
+                results[target.contact_name] = self._send_initial_outbound_sync(
+                    campaign, target, channel_obj, goal, instructions
                 )
+                continue
+
+            # Submit to executor for concurrent processing
+            def _send_work(
+                tgt=target,
+                ch_obj=channel_obj,
+                tgt_status="active",
+                framed=f"[Campaign outbound — goal: {goal}]\n{instructions}",
+            ) -> None:
                 with self._lock:
-                    target.last_outbound_at = time.time()
-                results[target.contact_name] = "sent" if msg_id else "send_failed"
+                    tgt.status = tgt_status
+                try:
+                    _response, msg_id = self._handler.handle_outbound(
+                        contact_name=tgt.contact_name,
+                        instructions=framed,
+                        channel=ch_obj,
+                        chat_id=tgt.chat_id,
+                    )
+                    with self._lock:
+                        tgt.last_outbound_at = time.time()
+                    with self._lock:
+                        results[tgt.contact_name] = "sent" if msg_id else "send_failed"
+                except Exception as exc:
+                    log.warning(
+                        "Failed to send outbound to %s: %s",
+                        tgt.contact_name,
+                        exc,
+                    )
+                    with self._lock:
+                        tgt.status = "pending"
+                        results[tgt.contact_name] = f"error: {exc}"
+
+            try:
+                self._executor.submit(_send_work)
             except Exception as exc:
                 log.warning(
-                    "Failed to send outbound to %s: %s",
+                    "Failed to submit outbound for %s to executor: %s",
                     target.contact_name,
                     exc,
                 )
                 with self._lock:
                     target.status = "pending"
-                results[target.contact_name] = f"error: {exc}"
+                results[target.contact_name] = f"executor_error: {exc}"
 
         self.save()
         return results
+
+    def _send_initial_outbound_sync(
+        self,
+        campaign: Campaign,
+        target: CampaignTarget,
+        channel_obj: Any,
+        goal: str,
+        instructions: str,
+    ) -> str:
+        """Synchronous outbound send, called from executor thread or fallback."""
+        try:
+            _response, msg_id = self._handler.handle_outbound(
+                contact_name=target.contact_name,
+                instructions=f"[Campaign outbound — goal: {goal}]\n{instructions}",
+                channel=channel_obj,
+                chat_id=target.chat_id,
+            )
+            with self._lock:
+                target.last_outbound_at = time.time()
+            return "sent" if msg_id else "send_failed"
+        except Exception as exc:
+            log.warning(
+                "Failed to send outbound to %s: %s",
+                target.contact_name,
+                exc,
+            )
+            with self._lock:
+                target.status = "pending"
+            return f"error: {exc}"
 
     def on_reply(self, channel: str, chat_id: str) -> Campaign | None:
         """Notify that a reply was received from a contact.
@@ -521,6 +582,35 @@ class CampaignManager:
             f"and the original instructions: {campaign.instructions}"
         )
 
+        if self._executor is None:
+            # Fallback: run synchronously if no executor configured
+            self._send_follow_up_sync(campaign, target, channel_obj, follow_up_num, framed)
+            return
+
+        # Submit to executor to allow concurrent processing
+        def _send_work() -> None:
+            self._send_follow_up_sync(campaign, target, channel_obj, follow_up_num, framed)
+
+        try:
+            self._executor.submit(_send_work)
+        except Exception as exc:
+            log.warning(
+                "Campaign %s: failed to submit follow-up for %s to executor: %s",
+                campaign.id,
+                target.contact_name,
+                exc,
+            )
+
+    def _send_follow_up_sync(
+        self,
+        campaign: Campaign,
+        target: CampaignTarget,
+        channel_obj: Any,
+        follow_up_num: int,
+        framed: str,
+    ) -> None:
+        """Synchronous follow-up send logic, called from executor thread."""
+        msg_id = None
         try:
             _resp, msg_id = self._handler.handle_outbound(
                 contact_name=target.contact_name,
