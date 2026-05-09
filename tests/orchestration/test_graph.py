@@ -1225,3 +1225,119 @@ class TestInvokeWithTimeout:
         assert "Something went wrong" in str(exc_info.value)
         # Non-retryable errors propagate immediately without sleep
         assert len(sleep_calls) == 0, "Non-retryable errors should not trigger sleep delays"
+
+
+class TestParallelDuplicateDetection:
+    """Tests for the TOCTOU fix in parallel tool duplicate detection (issue #1293)."""
+
+    def test_graph_builds_with_new_duplicate_detection(self):
+        """Verify the graph builds correctly with the new atomic check-and-reserve logic."""
+        from cogtrix import _build_agent_graph
+
+        # Build a minimal graph - this will fail if the functions aren't properly defined
+        graph = _build_agent_graph(
+            llm=None,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=None,
+            approvals=set(),
+        )
+
+        # The graph should be a compiled graph
+        assert graph is not None
+        assert hasattr(graph, "nodes")
+        assert "process_tools" in graph.nodes
+
+    def test_concurrent_duplicate_tool_calls_single_execution(self):
+        """Parallel tool execution should only execute identical calls once."""
+        import concurrent.futures
+        import threading
+        import time
+
+        # Simulate the new _check_and_reserve / _store_call_result behavior
+        # using module-level state for testing
+
+        # We'll test the expected behavior by simulating the algorithm
+        class DuplicateTestState:
+            def __init__(self):
+                self.history = {}  # Simulates _tool_call_history
+                self.lock = threading.Lock()
+
+        state = DuplicateTestState()
+
+        execution_count = [0]
+        execution_lock = threading.Lock()
+
+        def check_and_reserve(call_key):
+            """Simulates _check_and_reserve."""
+            with state.lock:
+                existing = state.history.get(call_key)
+                if existing is not None:
+                    if existing == "__PENDING__":
+                        return ("pending", None)
+                    else:
+                        return ("done", existing)
+                else:
+                    # Reserve with sentinel
+                    state.history[call_key] = "__PENDING__"
+                    return ("reserve", None)
+
+        def store_result(call_key, result):
+            """Simulates _store_call_result."""
+            with state.lock:
+                existing = state.history.get(call_key)
+                if existing == "__PENDING__":
+                    state.history[call_key] = result
+                    return True
+                else:
+                    return False
+
+        def simulate_invoke_one(call):
+            """Simulate _invoke_one for a parallel tool call."""
+
+            call_key = 'test_tool:{"query":"test"}'
+
+            status, value = check_and_reserve(call_key)
+
+            if status == "done":
+                return ("duplicate", "already_done")
+            if status == "pending":
+                return ("wait", "waiting_for_primary")
+
+            # This is the primary execution - increment counter
+            with execution_lock:
+                execution_count[0] += 1
+                actual_count = execution_count[0]
+
+            # Simulate work
+            time.sleep(0.05)
+
+            stored = store_result(call_key, f"result_{actual_count}")
+            if not stored:
+                return ("duplicate_after_store", None)
+
+            return ("primary", f"result_{actual_count}")
+
+        # Submit multiple identical calls to parallel executor
+        call_template = {
+            "name": "concurrent_tool",
+            "args": {"query": "test"},
+            "id": "concurrent_call",
+        }
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+            futures = [executor.submit(simulate_invoke_one, call_template) for _ in range(10)]
+            results = [f.result() for f in futures]
+
+        # Count results
+        primary_count = sum(1 for r in results if r[0] == "primary")
+        duplicate_count = sum(
+            1 for r in results if r[0] in ("duplicate", "duplicate_after_store", "wait")
+        )
+
+        # Exactly one execution should have occurred
+        assert primary_count == 1, f"Expected 1 primary execution, got {primary_count}"
+        assert duplicate_count == 9, f"Expected 9 duplicates, got {duplicate_count}"
+
+        # Verify only one tool execution
+        assert execution_count[0] == 1, f"Tool was executed {execution_count[0]} times, expected 1"

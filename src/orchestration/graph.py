@@ -2128,40 +2128,159 @@ def build_agent_graph(
             "Stop retrying and inspect the last failure before continuing."
         )
 
-    def _check_duplicate(call: dict, key: str | None = None) -> ToolMessage | None:
-        """Return a cached ToolMessage if this exact call was seen before."""
-        tool_name = call["name"]
+    def _check_and_reserve(call: dict, key: str | None = None) -> tuple[ToolMessage | None, bool]:
+        """Atomically check for cached result and reserve slot for new result.
+
+        Returns:
+            (cached_result_or_none, should_execute):
+            - If cached result exists: (ToolMessage, False)
+            - If no cached result and slot reserved: (None, True) — proceed to execute
+            - If this is a duplicate during parallel execution: (ToolMessage, False)
+        """
         if key is None:
             key = _tool_call_key(call)
         if key is None:
-            return None
+            return (None, False)
+
         with _history_lock:
             cached = _tool_call_history.get(key)
             if cached is not None:
+                # Already completed execution
                 _tool_call_history.move_to_end(key)
-        if cached is None:
-            return None
-        log = get_logger()
-        log.warning("Duplicate tool call detected: %s (returning cached result)", tool_name)
-        return ToolMessage(
-            content=(
-                "[Duplicate call — returning cached result. Do NOT repeat this call.]\n\n" + cached
-            ),
-            tool_call_id=call["id"],
-            name=tool_name,
-        )
+                log = get_logger()
+                log.warning(
+                    "Duplicate tool call detected: %s (returning cached result)", call["name"]
+                )
+                return (
+                    ToolMessage(
+                        content=(
+                            "[Duplicate call — returning cached result. Do NOT repeat this call.]\n\n"
+                            + cached
+                        ),
+                        tool_call_id=call["id"],
+                        name=call["name"],
+                    ),
+                    False,
+                )
 
-    def _store_call_result(call: dict, result_text: str, key: str | None = None) -> None:
-        """Store a tool call result for duplicate detection."""
-        if key is None:
-            key = _tool_call_key(call)
-        if key is None:
-            return
-        with _history_lock:
-            _tool_call_history[key] = result_text[:500]
+            # No cached result — reserve slot with sentinel
+            _tool_call_history[key] = "__PENDING__"
             _tool_call_history.move_to_end(key)
             if len(_tool_call_history) > _MAX_TOOL_CALL_HISTORY:
                 _tool_call_history.popitem(last=False)
+            return (None, True)
+
+    def _wait_for_pending(call: dict, key: str, timeout: float = 300.0) -> ToolMessage:
+        """Wait for another thread to complete execution of this tool call.
+
+        Used when _check_and_reserve found __PENDING__ indicating another thread
+        is already executing this identical tool call.
+        """
+        import time
+
+        log = get_logger()
+        start_time = time.monotonic()
+        wait_time = 0.0
+        poll_interval = 0.05  # 50ms polling
+
+        while wait_time < timeout:
+            with _history_lock:
+                cached = _tool_call_history.get(key)
+                if cached is None:
+                    # Still pending, continue waiting
+                    pass
+                elif cached == "__PENDING__":
+                    # Still pending
+                    pass
+                else:
+                    # Found the result
+                    _tool_call_history.move_to_end(key)
+                    log.warning(
+                        "Duplicate tool call detected: %s (waiting for parallel sibling to finish)",
+                        call["name"],
+                    )
+                    return ToolMessage(
+                        content=(
+                            "[Duplicate call — returning cached result from parallel sibling. Do NOT repeat this call.]\n\n"
+                            + cached
+                        ),
+                        tool_call_id=call["id"],
+                        name=call["name"],
+                    )
+
+            time.sleep(poll_interval)
+            wait_time = time.monotonic() - start_time
+
+        # Timeout exceeded
+        log.error(
+            "Timeout waiting for parallel tool execution of %s after %.1f seconds",
+            call["name"],
+            timeout,
+        )
+        return ToolMessage(
+            content=f"Error: timeout waiting for parallel execution of tool '{call['name']}'",
+            tool_call_id=call["id"],
+            name=call["name"],
+        )
+
+    def _get_cached_result(call: dict, key: str) -> ToolMessage:
+        """Get a cached result that another thread stored."""
+        with _history_lock:
+            cached = _tool_call_history.get(key)
+            if cached is None or cached == "__PENDING__":
+                # Should not happen after successful _store_call_result
+                log = get_logger()
+                log.error("Cached result not found for key %s after store", key)
+                return ToolMessage(
+                    content=f"Error: cached result not found for tool '{call['name']}'",
+                    tool_call_id=call["id"],
+                    name=call["name"],
+                )
+            _tool_call_history.move_to_end(key)
+        return ToolMessage(
+            content=(
+                "[Duplicate call — returning cached result from parallel sibling. Do NOT repeat this call.]\n\n"
+                + cached
+            ),
+            tool_call_id=call["id"],
+            name=call["name"],
+        )
+
+    def _store_call_result(call: dict, result_text: str, key: str | None = None) -> bool:
+        """Store a tool call result for duplicate detection.
+
+        Returns:
+            True if this call stored the result (primary execution),
+            False if another thread already stored (duplicate during parallel execution).
+        """
+        if key is None:
+            key = _tool_call_key(call)
+        if key is None:
+            return False
+
+        with _history_lock:
+            existing = _tool_call_history.get(key)
+            if existing == "__PENDING__":
+                # We are the primary execution — store the real result
+                _tool_call_history[key] = result_text[:500]
+                _tool_call_history.move_to_end(key)
+                if len(_tool_call_history) > _MAX_TOOL_CALL_HISTORY:
+                    _tool_call_history.popitem(last=False)
+                return True
+            elif existing is not None:
+                # Another thread already stored the result (parallel duplicate)
+                return False
+            else:
+                # Should not happen — indicates logic error
+                log = get_logger()
+                log.error(
+                    "_store_call_result called without prior _check_and_reserve for key %s", key
+                )
+                _tool_call_history[key] = result_text[:500]
+                _tool_call_history.move_to_end(key)
+                if len(_tool_call_history) > _MAX_TOOL_CALL_HISTORY:
+                    _tool_call_history.popitem(last=False)
+                return True
 
     def _cap_history_tool_content(content: str) -> str:
         """Cap tool output before it is stored in message history."""
@@ -2172,9 +2291,12 @@ def build_agent_graph(
     def _invoke_one(call: dict, run_config: Any) -> Any:
         """Execute a single tool call already in tool_lookup. Returns ToolMessage."""
         call_key = _tool_call_key(call)
-        dup = _check_duplicate(call, key=call_key)
+        dup, should_execute = _check_and_reserve(call, key=call_key)
         if dup is not None:
             return dup
+        if not should_execute and call_key is not None:
+            # Another thread is executing — wait for it to complete
+            return _wait_for_pending(call, call_key)
 
         tool_name = call["name"]
 
@@ -2284,8 +2406,16 @@ def build_agent_graph(
                     if _nudge:
                         content += _nudge
                     content = _cap_history_tool_content(content)
-                    _store_call_result(call, content, key=call_key)
-                    result.content = content
+                    stored = _store_call_result(call, content, key=call_key)
+                    if not stored:
+                        # Another thread already stored — return cached result
+                        if call_key is not None:
+                            return _get_cached_result(call, call_key)
+                        # No key — return the stored result directly
+                        result.content = content
+                    else:
+                        # Primary execution — update the result with truncated content
+                        result.content = content
                     _tool_span.set_attribute("tool.status", "success")
                     _tool_span.set_attribute(
                         "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
@@ -2294,7 +2424,17 @@ def build_agent_graph(
                     return result
                 text = str(result) if result is not None else ""
                 text = _cap_history_tool_content(text)
-                _store_call_result(call, text, key=call_key)
+                stored = _store_call_result(call, text, key=call_key)
+                if not stored:
+                    # Another thread already stored — return cached result
+                    if call_key is not None:
+                        return _get_cached_result(call, call_key)
+                    # No key — return a new result with the text
+                    return ToolMessage(
+                        content=text,
+                        tool_call_id=call["id"],
+                        name=call["name"],
+                    )
                 _tool_span.set_attribute("tool.status", "success")
                 _tool_span.set_attribute(
                     "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
