@@ -46,6 +46,44 @@ class TestInputGuardLength:
 
 
 # ---------------------------------------------------------------------------
+# TestInputGuardNoneInput — issue #825
+# ---------------------------------------------------------------------------
+
+
+class TestInputGuardNoneInput:
+    """Issue #825: ``check(None)`` must not raise.
+
+    The type annotation says ``str``, but a calling channel implementation
+    that constructs ``IncomingMessage(text=None)`` (e.g. due to upstream
+    serialization bugs or platform-specific empty-message events) would
+    crash the entire guardrail pipeline with ``TypeError: object of type
+    'NoneType' has no len()``.  Treat ``None`` as an unsafe input and
+    return a blocked result so the channel can drop the message cleanly.
+    """
+
+    def test_none_input_returns_blocked_result_not_typeerror(self):
+        guard = InputGuard({})
+        result = guard.check(None)  # type: ignore[arg-type]
+        assert result.is_safe is False
+        assert result.guard_name == "input_validation"
+        assert result.reason and "none" in result.reason.lower()
+
+    def test_none_input_independent_of_unicode_check_setting(self):
+        guard = InputGuard({"unicode_checks": False})
+        result = guard.check(None)  # type: ignore[arg-type]
+        assert result.is_safe is False
+        assert result.guard_name == "input_validation"
+
+    def test_none_input_does_not_invoke_pattern_engine(self):
+        # If the None guard is missing, ``len(None)`` raises *before*
+        # patterns are checked.  This regression test would crash without
+        # the guard.  Asserting structurally that the guard short-circuits.
+        guard = InputGuard({"input_patterns": [r"^trigger$"]})
+        result = guard.check(None)  # type: ignore[arg-type]
+        assert result.guard_name == "input_validation"  # not "input_injection"
+
+
+# ---------------------------------------------------------------------------
 # TestInputGuardInjection
 # ---------------------------------------------------------------------------
 

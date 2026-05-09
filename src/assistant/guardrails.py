@@ -289,6 +289,19 @@ class InputGuard:
             self._patterns.append(re.compile(p, re.IGNORECASE))
 
     def check(self, text: str) -> GuardrailResult:
+        # Defensive None guard (issue #825).  The type annotation declares
+        # str, but a channel implementation that constructs IncomingMessage
+        # with text=None — e.g. on a platform-specific empty-content event
+        # like a Telegram service notification or a Slack message-deleted
+        # webhook — would otherwise crash this guard with TypeError before
+        # the length / unicode / pattern checks can run.  Returning a
+        # blocked GuardrailResult lets the surrounding pipeline drop the
+        # message cleanly.
+        if text is None:  # type: ignore[unreachable]
+            return GuardrailResult(
+                is_safe=False, reason="Input text is None", guard_name="input_validation"
+            )
+
         if len(text) > self._max_length:
             return GuardrailResult(
                 is_safe=False, reason="Message too long", guard_name="input_length"
