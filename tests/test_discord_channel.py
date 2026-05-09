@@ -456,3 +456,236 @@ class TestDiscordDiscoverChannels:
         ch = _make_discord_channel()
         ch._client = None
         assert ch._discover_text_channels() == {}
+
+
+# ── Issue #935: Discord HTTP 429 Retry-After parsing ─────────────────────────
+
+
+class TestDiscordRateLimitParsing:
+    """Issue #935: Discord 429 responses carry the retry interval in
+    either the standard ``Retry-After`` header (integer seconds) or
+    the Discord-specific ``X-RateLimit-Reset-After`` header (float
+    seconds).  The body's ``retry_after`` field is sometimes more
+    precise than the header — we must take the larger of the two so
+    we never retry too soon.
+
+    These tests pin the parser's behaviour without needing a live
+    Discord endpoint.
+    """
+
+    def _mock_resp(
+        self,
+        *,
+        status_code: int = 429,
+        headers: dict | None = None,
+        body: dict | None = None,
+    ):
+        """Build a minimal mock requests-like Response."""
+
+        class _Resp:
+            def __init__(self) -> None:
+                self.status_code = status_code
+                self.headers = headers or {}
+                self._body = body
+
+            def json(self):
+                if self._body is None:
+                    raise ValueError("no json body")
+                return self._body
+
+            def raise_for_status(self) -> None:
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        return _Resp()
+
+    def test_retry_after_header_parsed(self) -> None:
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _raise_for_discord_rate_limit,
+        )
+
+        resp = self._mock_resp(headers={"Retry-After": "3"})
+        with pytest.raises(DiscordRateLimitError) as exc_info:
+            _raise_for_discord_rate_limit(resp, path="/channels/X/messages")
+
+        assert exc_info.value.retry_after == 3.0
+        assert exc_info.value.path == "/channels/X/messages"
+
+    def test_x_ratelimit_reset_after_header_parsed(self) -> None:
+        """Discord's float-precision header takes precedence over the
+        default fallback when the standard Retry-After is absent.
+        """
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _raise_for_discord_rate_limit,
+        )
+
+        resp = self._mock_resp(headers={"X-RateLimit-Reset-After": "1.234"})
+        with pytest.raises(DiscordRateLimitError) as exc_info:
+            _raise_for_discord_rate_limit(resp, path="/p")
+
+        assert exc_info.value.retry_after == pytest.approx(1.234)
+
+    def test_body_retry_after_used_when_larger_than_header(self) -> None:
+        """Discord sometimes reports a more precise ``retry_after`` in
+        the JSON body — we must take the maximum so a coarse header
+        can't cause us to retry early.
+        """
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _raise_for_discord_rate_limit,
+        )
+
+        resp = self._mock_resp(
+            headers={"Retry-After": "1"},
+            body={"message": "You are being rate limited.", "retry_after": 4.5},
+        )
+        with pytest.raises(DiscordRateLimitError) as exc_info:
+            _raise_for_discord_rate_limit(resp, path="/p")
+
+        assert exc_info.value.retry_after == pytest.approx(4.5)
+
+    def test_default_fallback_when_no_headers(self) -> None:
+        from src.assistant.channels.discord import (
+            _DISCORD_DEFAULT_RETRY_AFTER_SECONDS,
+            DiscordRateLimitError,
+            _raise_for_discord_rate_limit,
+        )
+
+        resp = self._mock_resp(headers={})
+        with pytest.raises(DiscordRateLimitError) as exc_info:
+            _raise_for_discord_rate_limit(resp, path="/p")
+
+        assert exc_info.value.retry_after == _DISCORD_DEFAULT_RETRY_AFTER_SECONDS
+
+    def test_non_429_status_does_not_raise(self) -> None:
+        """The check must be a no-op for normal responses so it can
+        sit before ``raise_for_status()`` without changing behaviour
+        on the happy path.
+        """
+        from src.assistant.channels.discord import _raise_for_discord_rate_limit
+
+        # 200 OK — must not raise.
+        resp = self._mock_resp(status_code=200, headers={"Retry-After": "999"})
+        _raise_for_discord_rate_limit(resp, path="/p")  # No exception.
+
+        # 500 — raise_for_status will handle it; we don't.
+        resp_500 = self._mock_resp(status_code=500, headers={})
+        _raise_for_discord_rate_limit(resp_500, path="/p")
+
+    def test_malformed_header_falls_through_to_default(self) -> None:
+        from src.assistant.channels.discord import (
+            _DISCORD_DEFAULT_RETRY_AFTER_SECONDS,
+            DiscordRateLimitError,
+            _raise_for_discord_rate_limit,
+        )
+
+        resp = self._mock_resp(headers={"Retry-After": "not-a-number"})
+        with pytest.raises(DiscordRateLimitError) as exc_info:
+            _raise_for_discord_rate_limit(resp, path="/p")
+
+        assert exc_info.value.retry_after == _DISCORD_DEFAULT_RETRY_AFTER_SECONDS
+
+    def test_negative_retry_after_clamped_to_zero(self) -> None:
+        """A negative retry-after is meaningless; clamp to 0.0 so the
+        caller's wait code doesn't get tripped up by a sentinel.
+        """
+        from src.assistant.channels.discord import DiscordRateLimitError
+
+        err = DiscordRateLimitError(retry_after=-1.0, path="/p")
+        assert err.retry_after == 0.0
+
+
+class TestDiscordRestClient429:
+    """Verify the REST client wires the parser into every HTTP verb
+    so a 429 on any path surfaces as ``DiscordRateLimitError`` rather
+    than a generic HTTPError.
+    """
+
+    def _patch_requests(self, monkeypatch, response):
+        """Replace the module's _requests reference with a stub that
+        always returns *response*."""
+        import src.assistant.channels.discord as discord_mod
+
+        class _StubRequests:
+            @staticmethod
+            def get(*a, **kw):
+                return response
+
+            @staticmethod
+            def post(*a, **kw):
+                return response
+
+            @staticmethod
+            def patch(*a, **kw):
+                return response
+
+            @staticmethod
+            def delete(*a, **kw):
+                return response
+
+        monkeypatch.setattr(discord_mod, "_requests", _StubRequests())
+
+    def _mock_response(self, status_code=429, headers=None):
+        class _Resp:
+            def __init__(self) -> None:
+                self.status_code = status_code
+                self.headers = headers or {"Retry-After": "2"}
+
+            def json(self):
+                return {}
+
+            def raise_for_status(self) -> None:
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        return _Resp()
+
+    def test_get_raises_rate_limit_error_on_429(self, monkeypatch) -> None:
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _DiscordRestClient,
+        )
+
+        self._patch_requests(monkeypatch, self._mock_response())
+        client = _DiscordRestClient("test-token")
+
+        with pytest.raises(DiscordRateLimitError):
+            client._get("/users/@me")
+
+    def test_post_raises_rate_limit_error_on_429(self, monkeypatch) -> None:
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _DiscordRestClient,
+        )
+
+        self._patch_requests(monkeypatch, self._mock_response())
+        client = _DiscordRestClient("test-token")
+
+        with pytest.raises(DiscordRateLimitError):
+            client._post("/channels/X/messages", {"content": "hi"})
+
+    def test_patch_raises_rate_limit_error_on_429(self, monkeypatch) -> None:
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _DiscordRestClient,
+        )
+
+        self._patch_requests(monkeypatch, self._mock_response())
+        client = _DiscordRestClient("test-token")
+
+        with pytest.raises(DiscordRateLimitError):
+            client._patch("/channels/X/messages/Y", {"content": "edit"})
+
+    def test_delete_raises_rate_limit_error_on_429(self, monkeypatch) -> None:
+        from src.assistant.channels.discord import (
+            DiscordRateLimitError,
+            _DiscordRestClient,
+        )
+
+        self._patch_requests(monkeypatch, self._mock_response())
+        client = _DiscordRestClient("test-token")
+
+        with pytest.raises(DiscordRateLimitError):
+            client._delete("/channels/X/messages/Y")

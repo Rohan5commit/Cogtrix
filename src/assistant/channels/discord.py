@@ -89,6 +89,92 @@ def _snowflake_to_timestamp(snowflake_id: str) -> float:
 # ── REST client ────────────────────────────────────────────────────────────────
 
 
+# Default backoff to use when Discord returns 429 with no Retry-After header
+# AND no X-RateLimit-Reset-After header.  Discord's documented minimum bucket
+# refill is on the order of 5 s; 5 s is generous enough to almost certainly
+# clear any per-route bucket without being so long that legitimate traffic
+# is held up.  Issue #935.
+_DISCORD_DEFAULT_RETRY_AFTER_SECONDS: float = 5.0
+
+
+class DiscordRateLimitError(Exception):
+    """Raised when Discord returns HTTP 429.
+
+    Carries the ``retry_after`` value (seconds) parsed from the response
+    so callers can wait the API-mandated duration before retrying
+    instead of using the generic poller backoff (issue #935).
+
+    Discord exposes the retry interval via two equivalent headers — we
+    accept either:
+
+      * ``Retry-After`` — standard HTTP, integer seconds.
+      * ``X-RateLimit-Reset-After`` — Discord-specific, float seconds
+        with sub-second precision.
+
+    Both are emitted in our ``retry_after`` field as a non-negative
+    ``float``.  Falls back to :data:`_DISCORD_DEFAULT_RETRY_AFTER_SECONDS`
+    when neither header is present.
+    """
+
+    def __init__(
+        self,
+        retry_after: float,
+        path: str = "",
+        body: Any = None,
+    ) -> None:
+        self.retry_after = max(0.0, float(retry_after))
+        self.path = path
+        self.body = body
+        super().__init__(
+            f"Discord rate limit (429) on {path or '(unknown path)'}; "
+            f"retry after {self.retry_after:.2f}s"
+        )
+
+
+def _parse_discord_retry_after(resp: Any) -> float:
+    """Return the retry-after value (seconds) for a 429 response.
+
+    Falls back to :data:`_DISCORD_DEFAULT_RETRY_AFTER_SECONDS` when no
+    rate-limit header is present or the value cannot be parsed as a
+    non-negative number.
+    """
+    headers = getattr(resp, "headers", {}) or {}
+    for name in ("Retry-After", "X-RateLimit-Reset-After"):
+        raw = headers.get(name)
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value >= 0:
+            return value
+    return _DISCORD_DEFAULT_RETRY_AFTER_SECONDS
+
+
+def _raise_for_discord_rate_limit(resp: Any, path: str) -> None:
+    """Raise :class:`DiscordRateLimitError` when *resp* is a 429.
+
+    Inspects the JSON body if present so the error carries Discord's
+    machine-readable code/message for logging.  Safe to call before
+    ``raise_for_status()``: returns silently for any non-429 status.
+    """
+    if getattr(resp, "status_code", None) != 429:
+        return
+    retry_after = _parse_discord_retry_after(resp)
+    body: Any = None
+    try:
+        body = resp.json()
+        # Discord puts the API-level retry_after (in seconds, sometimes
+        # more precise than the header) inside the body.
+        body_retry = body.get("retry_after") if isinstance(body, dict) else None
+        if isinstance(body_retry, int | float) and body_retry > retry_after:
+            retry_after = float(body_retry)
+    except Exception:  # noqa: BLE001 — body parsing is advisory
+        body = None
+    raise DiscordRateLimitError(retry_after=retry_after, path=path, body=body)
+
+
 class _DiscordRestClient:
     """Thin synchronous wrapper around Discord REST API v10."""
 
@@ -101,24 +187,28 @@ class _DiscordRestClient:
     def _get(self, path: str, **params: Any) -> Any:
         url = f"{_DISCORD_API_BASE}{path}"
         resp = _requests.get(url, headers=self._headers, params=params or None, timeout=10)
+        _raise_for_discord_rate_limit(resp, path)
         resp.raise_for_status()
         return resp.json()
 
     def _post(self, path: str, body: dict[str, Any]) -> Any:
         url = f"{_DISCORD_API_BASE}{path}"
         resp = _requests.post(url, headers=self._headers, json=body, timeout=10)
+        _raise_for_discord_rate_limit(resp, path)
         resp.raise_for_status()
         return resp.json()
 
     def _patch(self, path: str, body: dict[str, Any]) -> Any:
         url = f"{_DISCORD_API_BASE}{path}"
         resp = _requests.patch(url, headers=self._headers, json=body, timeout=10)
+        _raise_for_discord_rate_limit(resp, path)
         resp.raise_for_status()
         return resp.json()
 
     def _delete(self, path: str) -> bool:
         url = f"{_DISCORD_API_BASE}{path}"
         resp = _requests.delete(url, headers=self._headers, timeout=10)
+        _raise_for_discord_rate_limit(resp, path)
         return resp.status_code == 204
 
     def get_guilds(self) -> list[dict[str, Any]]:
