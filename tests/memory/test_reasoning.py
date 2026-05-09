@@ -73,6 +73,44 @@ class TestReasoningMemoryManager:
         assert "strategic" in prompt.lower()
         assert "reasoning" in prompt.lower()
 
+    def test_system_prompt_directs_immediate_search_on_lookup_verbs(self):
+        """Issue #890: when the user asks to check / look up / find /
+        search for / verify something, the agent must start tool use
+        immediately rather than asking the user to clarify whether they
+        want a search or "an explanation of how to search".
+
+        ``qwen3-coder`` in reasoning mode produced a frustrating
+        non-response on prompts like "Please check on the Internet the
+        latest news on Iran" by treating the request as ambiguous.
+        The fix added an explicit directive to the reasoning-mode
+        system prompt; this test pins it.
+
+        A future edit that drops or weakens the directive will fail
+        this test.
+        """
+        manager = ReasoningMemoryManager(MockStore(), "test")
+        prompt = manager.get_system_prompt_additions()
+
+        assert prompt is not None
+        lower = prompt.lower()
+
+        # The directive must enumerate enough lookup verbs that any
+        # standard English research request triggers it.  All of the
+        # below appeared in the issue example or in the spec.
+        for verb in ("check", "look up", "find", "search for", "verify"):
+            assert verb in lower, (
+                f"reasoning system prompt missing lookup verb {verb!r} — "
+                "agent will ask for clarification on plain English research "
+                "requests (issue #890)"
+            )
+
+        # And it must explicitly forbid the "do you want me to search or
+        # explain how to search?" clarification spam.  Anchoring on the
+        # word "immediately" plus "available tools" so a future rewording
+        # that keeps the intent doesn't break the test.
+        assert "immediately" in lower
+        assert "tools" in lower
+
 
 class TestProblemAndHypothesis:
     """Tests for problem and hypothesis tracking."""
