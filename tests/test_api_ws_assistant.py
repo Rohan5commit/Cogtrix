@@ -489,7 +489,16 @@ class TestWebSocketReconnect:
 
     @pytest.mark.timeout(20)
     def test_last_seq_triggers_replay(self, ws_client: TestClient) -> None:
-        """Connecting with ?last_seq=0 should replay buffered messages with seq > 0."""
+        """Connecting with ?last_seq=0 should replay buffered messages with seq > 0.
+
+        Issue #984: previously the bare ``except Exception`` blocks
+        below caught ``AssertionError`` (wrong message type) and
+        ``KeyError`` (missing field) and silently routed them to
+        ``pytest.skip``.  A regression in the agent_state shape would
+        be invisible to CI.  Now we narrow to ``WebSocketDisconnect``
+        and ``json.JSONDecodeError`` — environment-only failures.
+        Code bugs propagate and fail the test.
+        """
         session_id, token = _create_session(ws_client)
 
         # First connection: consume the agent_state message (seq 0).
@@ -503,10 +512,14 @@ class TestWebSocketReconnect:
         ) as ws:
             try:
                 first = json.loads(ws.receive_text())
+            except (WebSocketDisconnect, json.JSONDecodeError):
+                # Environment-only failure — fall through to the
+                # outer pytest.skip().  AssertionError / KeyError
+                # below WILL propagate and fail the test.
+                first = None
+            if first is not None:
                 assert first["type"] == "agent_state"
                 first_seq = first["seq"]
-            except Exception:
-                pass
 
         if first_seq is None:
             pytest.skip("WebSocket not fully connected in test environment")
@@ -528,9 +541,12 @@ class TestWebSocketReconnect:
                 # the connection is accepted and at least one message arrives.
                 try:
                     replay_msg = json.loads(ws2.receive_text())
-                except Exception:
-                    pass
-        except Exception:
+                except (WebSocketDisconnect, json.JSONDecodeError):
+                    replay_msg = None
+        except (WebSocketDisconnect, WebSocketDenialResponse):
+            # Outer except is for connect-time anyio portal exhaustion
+            # (a known TestClient quirk on reconnect).  Other exceptions
+            # are real bugs and must propagate.
             pass
 
         if replay_msg is None:
@@ -560,29 +576,52 @@ class TestLogWebSocket:
             pytest.skip("Log WebSocket not available in test environment")
 
     def test_non_admin_closes_4003(self, client: TestClient) -> None:
-        """Non-admin role → close code 4003."""
+        """Non-admin role → close code 4003.
+
+        Issue #984: previously a bare ``except Exception: pass``
+        accepted ANY rejection — including a generic 1000 close
+        that would have indicated an auth bypass.  Now the test
+        narrows to ``WebSocketDisconnect / WebSocketDenialResponse``
+        AND asserts the close code matches the documented contract.
+        """
         token = _user_token()
-        try:
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)) as exc_info:
             with client.websocket_connect(f"/ws/v1/logs?token={token}") as ws:
                 ws.receive_text()
-        except Exception:
-            pass
+        actual = (
+            exc_info.value.code
+            if isinstance(exc_info.value, WebSocketDisconnect)
+            else getattr(exc_info.value, "status_code", None)
+        )
+        assert (
+            actual == 4003
+        ), f"Non-admin token on /ws/v1/logs: expected close code 4003, got {actual!r}"
 
     def test_no_token_closes_4001(self, client: TestClient) -> None:
         """No token → close code 4001."""
-        try:
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)) as exc_info:
             with client.websocket_connect("/ws/v1/logs") as ws:
                 ws.receive_text()
-        except Exception:
-            pass
+        actual = (
+            exc_info.value.code
+            if isinstance(exc_info.value, WebSocketDisconnect)
+            else getattr(exc_info.value, "status_code", None)
+        )
+        assert actual == 4001, f"No token on /ws/v1/logs: expected close code 4001, got {actual!r}"
 
     def test_invalid_token_closes_4001(self, client: TestClient) -> None:
         """Invalid token → close code 4001."""
-        try:
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)) as exc_info:
             with client.websocket_connect("/ws/v1/logs?token=bad.token.here") as ws:
                 ws.receive_text()
-        except Exception:
-            pass
+        actual = (
+            exc_info.value.code
+            if isinstance(exc_info.value, WebSocketDisconnect)
+            else getattr(exc_info.value, "status_code", None)
+        )
+        assert (
+            actual == 4001
+        ), f"Invalid token on /ws/v1/logs: expected close code 4001, got {actual!r}"
 
     @pytest.mark.timeout(10)
     def test_admin_token_in_header(self, client: TestClient) -> None:
