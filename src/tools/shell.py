@@ -72,6 +72,86 @@ def _validate_working_directory(path: str) -> tuple[bool, str, Path | None]:
     )
 
 
+# ── Defense-in-depth blocklist (issue #925) ───────────────────────────────────
+#
+# ``execute_shell_command`` is gated behind ``requires_confirmation=True``,
+# but if that gate is bypassed (e.g. ``--silent`` mode, ``no_confirm``
+# config flag, or a wrapper bug) the tool becomes an unbounded shell.
+# The patterns below catch the most catastrophic and unambiguously
+# destructive command shapes — they are NOT a substitute for the
+# confirmation gate, they are an additional layer that fires regardless
+# of confirmation status.
+#
+# The list is kept conservative on purpose: every pattern matches a shape
+# that has no legitimate interactive use (rm of /, mkfs, dd to a block
+# device, curl|sh, forkbomb).  Adding patterns is welcome; they must
+# not false-positive on common dev-loop commands.
+
+_BLOCKED_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # ``rm`` against the root filesystem.  ``rm -rf /``, ``rm -rf /*``,
+    # ``rm --no-preserve-root`` and any combination of ``-r``/``-R``/``-f``
+    # flags before the / are matched.  Relative paths and absolute paths
+    # under /home/, /tmp/, /var/log/ etc. are NOT matched.
+    (
+        re.compile(r"\brm\b[^|;&]*?--no-preserve-root\b"),
+        "rm with --no-preserve-root (catastrophic deletion override)",
+    ),
+    (
+        re.compile(r"\brm\s+(?:-[a-zA-Z]*[rRf]+[a-zA-Z]*\s+)+/\s*(?:\*|$|;|&|\|)"),
+        "rm -rf of / (root filesystem deletion)",
+    ),
+    # Filesystem creation — never a normal in-session operation.
+    (
+        re.compile(r"\bmkfs(?:\.\w+)?\b"),
+        "mkfs (filesystem format)",
+    ),
+    # ``dd`` with output target on a real block device.  ``dd of=file``
+    # is fine; ``dd of=/dev/sda`` is destructive.
+    (
+        re.compile(r"\bdd\b[^|;&]*?\bof=/dev/(?:sd|nvme|hd|vd|mmcblk|xvd)[a-z0-9]*"),
+        "dd writing to a block device",
+    ),
+    # Remote-code-exec via download piped to shell.  ``curl URL | sh``
+    # and friends — universally known as a credential-exfil / supply-
+    # chain attack shape.
+    (
+        re.compile(
+            r"\b(?:curl|wget|fetch)\b[^|;&]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|csh|fish)\b"
+        ),
+        "remote download piped directly to shell",
+    ),
+    # Classic shell forkbomb ``:(){ :|:& };:`` — collapses the host.
+    (
+        re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:&?\s*\}\s*;\s*:"),
+        "shell forkbomb",
+    ),
+    # ``chmod 777`` on the root filesystem — escalates every user to
+    # write everywhere.  ``chmod 777 ./build`` is fine.
+    (
+        re.compile(r"\bchmod\b\s+(?:-R\s+)?7{3}\s+/\s*(?:$|;|&|\|)"),
+        "chmod 777 on / (root filesystem permission wipe)",
+    ),
+    # Redirect to a real block device — equivalent to dd to /dev/sd*.
+    (
+        re.compile(r">\s*/dev/(?:sd|nvme|hd|vd|mmcblk|xvd)[a-z0-9]*"),
+        "redirect to a block device",
+    ),
+]
+
+
+def _check_blocked_command(command: str) -> str | None:
+    """Return a human-readable rejection reason, or None when allowed.
+
+    Defense-in-depth gate that fires regardless of the confirmation
+    layer's state (issue #925).  Pattern matching is intentionally
+    conservative: a near-miss like ``rm -rf ./build`` must always pass.
+    """
+    for pattern, name in _BLOCKED_COMMAND_PATTERNS:
+        if pattern.search(command):
+            return name
+    return None
+
+
 class ShellCommandInput(BaseModel):
     """Input schema for shell command execution."""
 
@@ -109,6 +189,18 @@ def execute_shell_command(
     """
     if not command or not command.strip():
         return "Error: No command provided."
+
+    # Defense-in-depth blocklist (issue #925).  Fires BEFORE any
+    # confirmation logic so a bypassed or misconfigured gate cannot
+    # let a catastrophic command through.  Patterns are deliberately
+    # conservative — see _BLOCKED_COMMAND_PATTERNS for the rationale.
+    blocked_reason = _check_blocked_command(command)
+    if blocked_reason is not None:
+        return (
+            f"Error: Command blocked by safety policy: {blocked_reason}. "
+            "This pattern is rejected regardless of confirmation status. "
+            "If you have a legitimate use case, run the steps manually."
+        )
 
     # Block command-substitution syntax that can embed arbitrary code execution
     # (issue #1104). Variable expansion ($VAR) is still allowed.
