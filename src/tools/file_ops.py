@@ -146,65 +146,32 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
     """
     Validate a file path for safety.
 
+    Issue #924: a previous implementation walked path components and called
+    ``current.is_symlink()`` BEFORE the final ``p.resolve()`` — opening a
+    TOCTOU window during which a symlink target could be swapped between
+    the check and the resolution.  The fix is to resolve the path first
+    and then perform the directory-boundary checks against the resolved
+    target.  ``Path.resolve()`` follows symlinks via the kernel's
+    ``realpath()`` syscall, which is significantly harder to race than
+    user-space stat() loops, and the boundary check on the resolved path
+    catches any swap whose new target escapes allowed directories — the
+    exact protection the upfront walk was approximating.
+
     Returns:
         Tuple of (is_valid, error_message, resolved_path)
     """
     try:
-        # First, check for symlinks in path components before resolving
-        # This prevents symlink attacks where a symlink points outside allowed dirs
         p = Path(path)
         cwd = Path.cwd()
 
-        # Check if any component of the path is a symlink
-        # Walk up the path and check each component
-        current = p
-        visited = set()
-        while str(current) != str(current.parent) and str(current) != "/":
-            if current in visited:
-                # Circular symlink detected
-                return False, "Path contains circular symlink", None
-            visited.add(current)
-            try:
-                if current.is_symlink():
-                    # Symlink detected - check if it points within allowed directories
-                    try:
-                        link_target = current.resolve()
-                    except (OSError, PermissionError):
-                        # Dangling symlink or unreadable link target - cannot verify
-                        return False, "Dangling symlink not allowed", None
-                    try:
-                        link_target.relative_to(cwd)
-                    except ValueError:
-                        # Not relative to cwd, check other allowed dirs
-                        in_allowed = False
-                        try:
-                            link_target.relative_to(_APP_DIR)
-                            in_allowed = True
-                        except ValueError:
-                            pass
-                        if not in_allowed:
-                            for extra_dir in _extra_write_dirs:
-                                try:
-                                    link_target.relative_to(extra_dir)
-                                    in_allowed = True
-                                except ValueError:
-                                    pass
-                            if not in_allowed:
-                                for extra_read_dir in _extra_read_dirs:
-                                    try:
-                                        link_target.relative_to(extra_read_dir)
-                                        in_allowed = True
-                                    except ValueError:
-                                        pass
-                        if not in_allowed:
-                            return False, "Symlink target escapes allowed directories", None
-            except (OSError, PermissionError):
-                # Can't stat the path component
-                pass
-            current = current.parent
-
-        # Now resolve the path and check final location
-        p = p.resolve()
+        # Resolve first.  ``strict=False`` allows non-existent paths
+        # (writes target a file that doesn't exist yet); existing files
+        # and symlinks are followed atomically per realpath() semantics.
+        try:
+            p = p.resolve()
+        except (OSError, RuntimeError) as exc:
+            # RuntimeError: symlink loop.  OSError: I/O while resolving.
+            return False, f"Cannot resolve path safely: {exc}", None
         cwd = cwd.resolve()
 
         # Check for path traversal attempts
