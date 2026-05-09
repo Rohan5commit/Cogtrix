@@ -178,6 +178,68 @@ class TestChatSessionManager:
         assert s1 is s2
         assert s2.last_activity > original_activity
 
+    def test_get_or_create_prevents_eviction_race_with_idle_session(self):
+        """Issue #909: ``last_activity`` MUST be updated inside
+        ``get_or_create`` *before* the function returns, so that an
+        eviction thread observing the registry immediately afterwards
+        cannot conclude the session is still idle and remove it.
+
+        Reproducer: synthesise an idle session whose ``last_activity``
+        is older than the idle timeout, simulating a chat that hasn't
+        spoken in over an hour.  A new message arrives — the handler
+        calls ``get_or_create`` and the eviction thread runs in
+        parallel.  Without the in-method ``last_activity`` refresh,
+        the eviction thread would observe the stale timestamp, remove
+        the session, save it to disk, and the next message would
+        rebuild from disk — losing the in-flight turn.
+
+        Asserting that immediately after ``get_or_create`` returns,
+        ``evict_idle`` does not touch the session pins the contract
+        that the eviction race window is closed.
+        """
+        mock_mm = _make_mock_memory_manager()
+        mgr = _make_manager(idle_timeout=3600)  # 1 hour idle threshold
+        msg = _make_msg(channel="telegram", chat_id="909")
+
+        with self._patched_create(mgr, mock_mm):
+            session = mgr.get_or_create(msg)
+
+        # Manually age the session past the idle timeout.  This is
+        # the worst-case state that the bug describes — a chat idle
+        # for > idle_timeout when a fresh message arrives.
+        session.last_activity = time.monotonic() - 7200  # 2 hours ago
+
+        with self._patched_create(mgr, mock_mm):
+            refreshed = mgr.get_or_create(msg)
+
+        # Same session object returned (no new construction).
+        assert refreshed is session
+
+        # ``last_activity`` must have been refreshed inside the call,
+        # closing the eviction window.  Allow a tiny tolerance for
+        # monotonic-clock granularity but the timestamp should be
+        # essentially "now".
+        assert (time.monotonic() - refreshed.last_activity) < 1.0, (
+            f"get_or_create did not refresh last_activity — "
+            f"observed lag {time.monotonic() - refreshed.last_activity:.2f}s"
+        )
+
+        # And a concurrent eviction sweep MUST NOT pick this session
+        # up, because last_activity is now fresh.  evict_idle returns
+        # the number of sessions evicted; zero confirms our session
+        # survived the sweep — the structural guarantee the issue
+        # asked for.
+        evicted_count = mgr.evict_idle()
+        assert evicted_count == 0, (
+            f"evict_idle removed {evicted_count} session(s) immediately after "
+            "get_or_create — the eviction race window is still open (issue #909)"
+        )
+        # And the session is still registered (same instance returned).
+        with self._patched_create(mgr, mock_mm):
+            assert (
+                mgr.get_or_create(msg) is refreshed
+            ), "Session was removed from registry after get_or_create + evict_idle"
+
     def test_different_keys_produce_different_sessions(self):
         """Different (channel, chat_id) pairs produce independent sessions."""
         mock_mm = _make_mock_memory_manager()
