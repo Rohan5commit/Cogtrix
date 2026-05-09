@@ -752,6 +752,242 @@ class TestBug967PatchFileOOM:
 
 
 # ───────────────────────────────────────────────────────────────────────────
+# #978 — Behavioural test coverage for #965 / #966 / #967
+#
+# The pre-existing TestBug965/966/967 classes only do static source grep,
+# which doesn't actually exercise the fix paths.  These behavioural tests
+# fill the gap requested in #978: a future refactor that breaks the fix
+# but keeps the grep'd strings present would slip through; behavioural
+# tests catch it.
+# ───────────────────────────────────────────────────────────────────────────
+
+
+class TestBug965ShellNewlineInjectionBehaviour:
+    """#965 (closed): a newline embedded inside a command that already
+    triggers ``shell=True`` (via pipe/redirect/etc.) becomes a second
+    bash command, splitting one displayed command into two.  PR fix
+    landed; this test pins the *destructive-shape blocklist* path
+    catches the catastrophic case end-to-end, regardless of the
+    metachar set's exact contents.
+    """
+
+    def test_command_substitution_with_dollar_paren_is_rejected(self) -> None:
+        """The ``$()`` command-substitution form is blocked at line
+        ~115 of shell.py before anything reaches subprocess.  This
+        is the most common newline-amplified injection vector
+        (#965-class shape).
+        """
+        from src.tools.shell import execute_shell_command
+
+        result = execute_shell_command("echo $(cat /etc/passwd)")
+        assert "Error" in result
+        assert (
+            "$()" in result or "Command substitution" in result
+        ), f"$() command substitution should be rejected; got: {result[:200]!r}"
+
+    def test_command_substitution_with_backticks_is_rejected(self) -> None:
+        """The legacy backtick form of command substitution is
+        equally dangerous and is blocked alongside ``$()``."""
+        from src.tools.shell import execute_shell_command
+
+        result = execute_shell_command("echo `whoami`")
+        assert "Error" in result
+        assert (
+            "backtick" in result.lower() or "Command substitution" in result
+        ), f"Backtick command substitution should be rejected; got: {result[:200]!r}"
+
+    @pytest.mark.xfail(
+        reason=(
+            "PR #1314 / issue #925 introduces a destructive-shape blocklist that "
+            "catches `rm -rf /` even after a newline; not yet on next.  This test "
+            "will XPASS once #1314 merges and pin the cross-newline protection."
+        ),
+        strict=True,
+    )
+    def test_newline_with_destructive_second_line_is_blocked(self) -> None:
+        """When PR #1314 is merged, a command whose visible first
+        line is benign but contains ``rm -rf /`` after a newline
+        must be rejected by the destructive-shape blocklist before
+        anything reaches subprocess.
+        """
+        from src.tools.shell import execute_shell_command
+
+        injected = "echo benign | tee /tmp/log\nrm -rf /"
+        result = execute_shell_command(injected)
+        assert result.startswith("Error: Command blocked by safety policy"), (
+            f"Newline-injected ``rm -rf /`` bypassed the blocklist: " f"result={result[:200]!r}"
+        )
+
+
+class TestBug966OrphanedGrandchildrenBehaviour:
+    """#966 (closed by commit 53f1ba6): when ``os.killpg`` raises ESRCH
+    the timeout handler now logs and falls through to ``proc.kill()``
+    rather than crashing.  Pin the ESRCH path with a real subprocess
+    timeout simulation rather than a source-grep check.
+    """
+
+    def test_killpg_oserror_does_not_crash_handler(self, monkeypatch) -> None:
+        """When ``os.killpg`` raises ``OSError(ESRCH)`` the handler
+        must fall back to ``proc.kill()`` and return a clean
+        ``timed out`` error message rather than propagating the OSError.
+
+        Without the ESRCH handler the timeout path would raise and
+        the agent would see an unhandled traceback instead of a
+        diagnosable timeout error.
+        """
+        import errno
+        import subprocess as subprocess_mod
+
+        import src.tools.shell as shell_mod
+
+        kill_calls: list[str] = []
+
+        # subprocess.Popen mock — the timeout fires, we then have to
+        # take the killpg→ESRCH→proc.kill() path.
+        class _StubProc:
+            def __init__(self) -> None:
+                self.pid = 99999
+                self.returncode = -9
+
+            def communicate(self, timeout=None):
+                raise subprocess_mod.TimeoutExpired(cmd="sleep 999", timeout=timeout)
+
+            def kill(self) -> None:
+                kill_calls.append("proc.kill")
+
+            def wait(self) -> None:
+                pass
+
+        def _stub_popen(*args, **kwargs):
+            return _StubProc()
+
+        def _killpg_esrch(pid, sig):
+            kill_calls.append(f"killpg(pid={pid})")
+            raise OSError(errno.ESRCH, "No such process")
+
+        monkeypatch.setattr(shell_mod.subprocess, "Popen", _stub_popen)
+        monkeypatch.setattr(shell_mod.os, "killpg", _killpg_esrch)
+
+        # No metachars → uses shlex path; ``ls`` triggers the simple
+        # branch which still hits the same TimeoutExpired handler.
+        result = shell_mod.execute_shell_command("ls", timeout=1)
+
+        assert (
+            "timed out" in result.lower()
+        ), f"Expected 'timed out' message after ESRCH; got: {result[:200]!r}"
+        # Both fallback paths must have run.
+        assert any("killpg" in c for c in kill_calls)
+        assert "proc.kill" in kill_calls
+
+    def test_killpg_other_oserror_logs_warning_and_falls_back(self, monkeypatch) -> None:
+        """A non-ESRCH OSError (e.g., EPERM) must also fall back to
+        ``proc.kill()`` rather than raising.  Pins the broader
+        ``except OSError`` branch on the killpg handler.
+        """
+        import errno
+        import subprocess as subprocess_mod
+
+        import src.tools.shell as shell_mod
+
+        kill_calls: list[str] = []
+
+        class _StubProc:
+            def __init__(self) -> None:
+                self.pid = 12345
+                self.returncode = -9
+
+            def communicate(self, timeout=None):
+                raise subprocess_mod.TimeoutExpired(cmd="sleep", timeout=timeout)
+
+            def kill(self) -> None:
+                kill_calls.append("proc.kill")
+
+            def wait(self) -> None:
+                pass
+
+        monkeypatch.setattr(shell_mod.subprocess, "Popen", lambda *a, **kw: _StubProc())
+
+        def _killpg_eperm(pid, sig):
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(shell_mod.os, "killpg", _killpg_eperm)
+
+        result = shell_mod.execute_shell_command("ls", timeout=1)
+        assert "timed out" in result.lower()
+        assert "proc.kill" in kill_calls
+
+
+class TestBug967PatchFileOOMBehaviour:
+    """#967 (open, assigned to Bender): ``patch_file`` reads the entire
+    file into memory.  The fix is to add a size cap matching
+    ``read_file``'s ``_MAX_READ_BYTES``.
+
+    This test marks the desired behaviour as ``xfail(strict=True)``
+    so it XPASSes when Bender's fix lands — same pattern PR #1305
+    used to flip on the issue #906 fix.  Until then, the test
+    documents the contract.
+    """
+
+    @pytest.mark.xfail(
+        reason="#967: patch_file size cap not yet implemented (assigned to Bender)",
+        strict=True,
+    )
+    def test_patch_file_rejects_oversized_files(self, tmp_path, monkeypatch) -> None:
+        """A file whose ``stat().st_size`` exceeds 100 MB must be
+        rejected by ``patch_file`` with a clear error message,
+        WITHOUT being read into memory.
+
+        We simulate the size by stubbing ``Path.stat`` to return a
+        fake ``st_size`` rather than actually creating a multi-GB
+        file (which would slow CI to a crawl and risk filling the
+        runner's disk).  ``read_text`` must NOT be called on the
+        oversize path — verified via a tracking spy.
+        """
+        from unittest.mock import patch as mock_patch
+
+        from src.tools.file_ops import patch_file
+
+        target = tmp_path / "big.txt"
+        target.write_text("placeholder")
+        monkeypatch.chdir(tmp_path)
+
+        read_text_calls: list[str] = []
+        original_read_text = type(target).read_text
+
+        def _spy_read_text(self, *args, **kwargs):
+            read_text_calls.append(str(self))
+            return original_read_text(self, *args, **kwargs)
+
+        # Pretend the file is 200 MB.
+        original_stat = type(target).stat
+
+        def _huge_stat(self, *args, **kwargs):
+            real = original_stat(self, *args, **kwargs)
+
+            class _FakeStat:
+                st_size = 200 * 1024 * 1024  # 200 MB
+
+                def __getattr__(self, name):
+                    return getattr(real, name)
+
+            return _FakeStat()
+
+        with (
+            mock_patch.object(type(target), "stat", _huge_stat),
+            mock_patch.object(type(target), "read_text", _spy_read_text),
+        ):
+            result = patch_file(str(target), "placeholder", "replacement")
+
+        assert (
+            "too large" in result.lower() or "too big" in result.lower()
+        ), f"patch_file did not reject oversized file; result={result[:200]!r}"
+        assert read_text_calls == [], (
+            "patch_file called read_text on a 200 MB file — the OOM risk "
+            "is still present (issue #967)"
+        )
+
+
+# ───────────────────────────────────────────────────────────────────────────
 # #968 — Delegate git tool bypass
 # ───────────────────────────────────────────────────────────────────────────
 
