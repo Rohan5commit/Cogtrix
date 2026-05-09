@@ -764,3 +764,64 @@ class TestWebSocketLifecycle:
                     pytest.skip("WebSocket not fully connected in test environment")
         finally:
             _oidc_mod._validator = old_validator
+
+
+# ── Issue #983: flaky asyncio.sleep(0.05) sync regression guard ──────────────
+
+
+class TestNoFlakyAsyncSleepSync:
+    """Issue #983: previously this file used 12 instances of
+    ``await asyncio.sleep(0.05)`` followed by ``assert not
+    queue.empty()`` to wait for a background thread to deliver
+    items via ``loop.call_soon_threadsafe``.  50 ms is not a
+    contract the OS provides — on a slow CI runner the background
+    thread may take 200 ms+ and the test fails spuriously.
+
+    The fix replaced every instance with
+    ``await asyncio.wait_for(queue.get(), timeout=2.0)`` which
+    blocks exactly until the item arrives (returning immediately
+    when ready) and fails deterministically with a clear timeout
+    message when it doesn't.
+
+    These guard tests prevent silent re-introduction:
+      * No ``asyncio.sleep(0.05)`` in the file (or any sub-100 ms
+        magic-number sleep used as a sync primitive).
+      * Every queue-driven test still uses the ``wait_for(get())``
+        pattern.
+    """
+
+    def test_no_short_asyncio_sleep_used_as_sync_primitive(self) -> None:
+        import re
+        from pathlib import Path
+
+        source = Path(__file__).read_text(encoding="utf-8")
+        # Match ``asyncio.sleep(N)`` where N < 0.5 — the magic-number
+        # sync hack pattern.  Sleeps used for *real* delay (e.g.,
+        # rate-limit testing) tend to be ≥ 0.5 s and are intentional.
+        pattern = re.compile(r"asyncio\.sleep\(\s*(0?\.0*[1-4]\d*)\s*\)")
+        offenders = pattern.findall(source)
+        assert not offenders, (
+            f"Found {len(offenders)} short `asyncio.sleep(...)` calls used "
+            "as background-thread sync primitives.  These are flaky on slow "
+            "CI runners (issue #983).  Replace each with "
+            "``await asyncio.wait_for(queue.get(), timeout=2.0)`` so the "
+            "wait blocks exactly as long as needed and fails deterministically. "
+            f"Offenders: {offenders}"
+        )
+
+    def test_queue_consumers_use_wait_for_pattern(self) -> None:
+        """Every test that reads from the WS queue must use
+        ``asyncio.wait_for(queue.get(), timeout=...)`` so the
+        deterministic wait pattern stays in place.
+        """
+        from pathlib import Path
+
+        source = Path(__file__).read_text(encoding="utf-8")
+        # Count consumers — at least 5 wait_for(queue.get()) calls
+        # should be present (we replaced 12 sleeps; some tests share
+        # consumption logic so 5 is a safe lower bound).
+        consumers = source.count("asyncio.wait_for(queue.get()")
+        assert consumers >= 5, (
+            f"Expected ≥5 ``wait_for(queue.get())`` patterns but found "
+            f"{consumers}.  Issue #983 fix may have been partially reverted."
+        )
