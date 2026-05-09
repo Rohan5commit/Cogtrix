@@ -1225,3 +1225,132 @@ class TestInvokeWithTimeout:
         assert "Something went wrong" in str(exc_info.value)
         # Non-retryable errors propagate immediately without sleep
         assert len(sleep_calls) == 0, "Non-retryable errors should not trigger sleep delays"
+
+
+# ── Current-date injection in system prompt (issue #886) ──────────────────────
+
+
+class TestPrependCurrentDate:
+    """Issue #886: models with pre-current-year training cutoffs (e.g.
+    qwen3-coder, 2024 cutoff) treat their cutoff as "now" and dismiss
+    real-time web-search results from 2026 as "fictional".  Stating
+    today's date in the system prompt fixes the prior so the model
+    trusts tool output.
+    """
+
+    def test_prepends_humanreadable_date_to_non_empty_prompt(self) -> None:
+        from datetime import UTC, datetime
+
+        from src.orchestration.graph import _prepend_current_date
+
+        fixed = datetime(2026, 5, 9, 12, 0, 0, tzinfo=UTC)
+        result = _prepend_current_date("You are a helpful assistant.", now=fixed)
+
+        # Date appears in human-readable form so the model parses it as
+        # a fact, not as an opaque token.
+        assert result.startswith("Today's date is May 09, 2026 (UTC).")
+        # Original prompt is preserved verbatim after the prefix.
+        assert result.endswith("You are a helpful assistant.")
+        # A blank line separates the date prefix from the original prompt.
+        assert "\n\nYou are a helpful assistant." in result
+
+    def test_empty_prompt_returned_unchanged(self) -> None:
+        from src.orchestration.graph import _prepend_current_date
+
+        # When the caller passes an empty system_prompt they have opted
+        # out of system content; we must NOT fabricate a SystemMessage
+        # purely to assert today's date.  Asserting the function returns
+        # the empty string verbatim guards that contract.
+        assert _prepend_current_date("") == ""
+        # type: ignore[arg-type] — None should be a no-op too, defensively.
+        assert _prepend_current_date(None) is None  # type: ignore[arg-type]
+
+    def test_uses_utc_when_no_now_argument_given(self, monkeypatch) -> None:
+        # Pin the system clock indirectly by patching datetime inside graph.
+        from datetime import UTC, datetime
+
+        from src.orchestration import graph as graph_mod
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 31, 23, 59, 0, tzinfo=tz or UTC)
+
+        monkeypatch.setattr(graph_mod, "datetime", _Frozen)
+
+        result = graph_mod._prepend_current_date("system content")
+        assert "Today's date is December 31, 2026 (UTC)." in result
+
+    def test_idempotent_prefix_format(self) -> None:
+        """Two calls in the same session apply the prefix twice — but
+        the agent graph rebuilds the SystemMessage from scratch on each
+        invocation, so this never happens in practice.  Test that the
+        helper itself is a pure prepend and doesn't try to be too
+        clever about deduplication (which would be fragile).
+        """
+        from datetime import UTC, datetime
+
+        from src.orchestration.graph import _prepend_current_date
+
+        fixed = datetime(2026, 5, 9, 0, 0, 0, tzinfo=UTC)
+        once = _prepend_current_date("PROMPT", now=fixed)
+        twice = _prepend_current_date(once, now=fixed)
+        # Twice-prefixed has the date appearing twice — confirms pure
+        # prepend, no implicit dedup.  Real callers prepend exactly once.
+        assert twice.count("Today's date is May 09, 2026 (UTC).") == 2
+
+    def test_build_agent_graph_injects_date_into_system_message(self) -> None:
+        """End-to-end: building the graph and inspecting the SystemMessage
+        sent to the LLM shows the injected date.  This is what the model
+        actually sees on the first turn.
+        """
+        from datetime import UTC, datetime
+
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+        from src.orchestration.graph import build_agent_graph
+
+        captured: dict[str, list] = {"messages": []}
+
+        class _CapturingLLM:
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def invoke(self, messages, config=None):
+                captured["messages"] = list(messages)
+                return AIMessage(content="ok")
+
+        # Tool stub so the graph builder doesn't reject empty active_tools.
+        tool = MagicMock()
+        tool.name = "stub_tool"
+        tool.description = "stub"
+        tool.args = {}
+
+        graph = build_agent_graph(
+            llm=_CapturingLLM(),
+            system_prompt="You are a helpful assistant.",
+            active_tools_list=[tool],
+            available_tools={"stub_tool": tool},
+            registry=MagicMock(get_tool=lambda n: tool, list_tools=lambda: [tool]),
+            approvals=set(),
+            context_compression=False,
+            parallel_tool_execution=False,
+        )
+
+        graph.invoke({"messages": [HumanMessage(content="hi")]})
+
+        sys_msgs = [m for m in captured["messages"] if isinstance(m, SystemMessage)]
+        assert sys_msgs, "graph did not emit a SystemMessage"
+        # Just check the format pattern, not the literal date — this test
+        # has to pass on any day.  Anchor on the prefix and the (UTC) marker.
+        sys_content = str(sys_msgs[0].content)
+        assert sys_content.startswith(
+            "Today's date is "
+        ), f"SystemMessage missing date injection: {sys_content[:120]!r}"
+        assert "(UTC)." in sys_content
+        # Original prompt is preserved at the tail.
+        assert sys_content.endswith("You are a helpful assistant.")
+        # And today's year appears verbatim (sanity check that it was
+        # pulled from the wall clock, not hard-coded).
+        today_year = datetime.now(UTC).strftime("%Y")
+        assert today_year in sys_content

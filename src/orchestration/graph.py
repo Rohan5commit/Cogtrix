@@ -16,6 +16,7 @@ import types
 import typing
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, is_dataclass
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -60,6 +61,34 @@ _TOOL_EXECUTOR_LOCK = threading.Lock()
 _LLM_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 _LLM_EXECUTOR_LOCK = threading.Lock()
 _LLM_EXECUTOR_WORKERS = 4
+
+
+def _prepend_current_date(system_prompt: str, *, now: datetime | None = None) -> str:
+    """Prepend "Today's date is …" to *system_prompt* (issue #886).
+
+    Models with pre-current-year training cutoffs (e.g. qwen3-coder
+    trained on 2024 data) treat their cutoff as "now".  When a real-time
+    web search returns 2026 results, the model's reasoning phase
+    overrides tool evidence and dismisses the results as "fictional" —
+    producing confidently wrong refusals.  Stating today's date
+    explicitly in the system prompt overrides that prior so the model
+    trusts real-time tool output.
+
+    A falsy *system_prompt* is returned unchanged.  We do not fabricate
+    a SystemMessage just to assert the date — that would be a behaviour
+    change for callers (and tests) that intentionally pass an empty
+    prompt to opt out of system-prompt content.
+
+    The *now* parameter exists so unit tests can pin the date for
+    deterministic assertions; in production it falls through to
+    ``datetime.now(UTC)``.
+    """
+    if not system_prompt:
+        return system_prompt
+    if now is None:
+        now = datetime.now(UTC)
+    date_str = now.strftime("%B %d, %Y")
+    return f"Today's date is {date_str} (UTC).\n\n{system_prompt}"
 
 
 def _get_tool_executor() -> concurrent.futures.ThreadPoolExecutor:
@@ -1793,6 +1822,11 @@ def build_agent_graph(
         if max_context_tokens
         else TOOL_OUTPUT_CAP_MIN_CHARS
     )
+    # Inject today's date into the system prompt so models with older
+    # training cutoffs trust real-time web-search results instead of
+    # dismissing them as "fictional" (issue #886).  No-op when no system
+    # prompt was provided — see _prepend_current_date for the rationale.
+    system_prompt = _prepend_current_date(system_prompt)
     _sys_msg = SystemMessage(content=system_prompt) if system_prompt else None
     _tool_lookup: dict[str, Any] = {getattr(t, "name", ""): t for t in active_tools_list}
     _tool_lookup.pop("", None)
