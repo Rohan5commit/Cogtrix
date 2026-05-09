@@ -1,6 +1,6 @@
 # Cogtrix Tools Reference
 
-Complete documentation of all 74 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
+Complete documentation of all ~88 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
 
 **Quick orientation:**
 
@@ -30,6 +30,7 @@ Complete documentation of all 74 built-in tools. You don't need to memorize thes
 - [Knowledge Base](#knowledge-base)
 - [Delegation](#delegation)
 - [Deep Reasoning](#deep-reasoning)
+- [Advanced Tools](#advanced-tools)
 
 ---
 
@@ -1416,20 +1417,537 @@ deep_think(
 
 ---
 
-## See Also
+## Advanced Tools
 
-- [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
-- [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
-- [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide
-- [RAG_GUIDE.md](RAG_GUIDE.md) — Knowledge base setup
-- [WHATSAPP_GUIDE.md](WHATSAPP_GUIDE.md) — WhatsApp assistant setup
-- [TELEGRAM_GUIDE.md](TELEGRAM_GUIDE.md) — Telegram assistant setup
+### Agent Messaging
+
+Tools for agent-to-agent communication.
+
+**Configuration:** Requires `services.agents.enabled: true` in `.cogtrix.yaml`.
+
+#### send_to_agent
+
+Send a message to another agent.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `agent_name` | string | Yes | Target agent name |
+| `message` | string | Yes | Message content |
+
+**Returns:** Message ID and delivery status
+
+#### read_agent_inbox
+
+Read messages from your agent's inbox.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `agent_name` | string | No | current | Agent to read from |
+| `max_messages` | int | No | `10` | Maximum messages to return |
+
+**Returns:** List of messages with sender, content, and timestamp
+
+---
+
+### Agent Tools
+
+Sub-agent management and task tracking.
+
+**Configuration:** Requires `services.agents.enabled: true` in `.cogtrix.yaml`.
+
+#### spawn_agent
+
+Spawn a new sub-agent with specific configuration.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `name` | string | Yes | auto | Agent name |
+| `task` | string | Yes | — | Initial task to assign |
+| `mode` | string | No | `conversation` | Memory mode (`conversation`, `code`, `reasoning`) |
+| `tools` | list | No | `[]` | Pre-loaded tool names |
+
+**Returns:** Agent session ID and configuration
+
+#### get_task_status
+
+Check status of a sub-agent task.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `task_id` | string | Yes | Task identifier |
+
+**Returns:** Status (`pending`, `running`, `completed`, `failed`)
+
+#### get_task_result
+
+Get results of a completed task.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `task_id` | string | Yes | Task identifier |
+
+**Returns:** Task output and metadata
+
+#### list_tasks
+
+List all active and recent tasks.
+
+**Returns:** List of tasks with ID, name, status, and creation time
+
+#### cancel_task
+
+Cancel a running task.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `task_id` | string | Yes | Task identifier |
+
+**Returns:** Cancellation confirmation
+
+---
+
+### Calendar Tools
+
+Google Calendar integration.
+
+**Configuration:** Requires `services.google.calendar.credentials` in `.cogtrix.yaml`.
+
+#### calendar_create_event
+
+Create a new calendar event.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `summary` | string | Yes | Event title |
+| `start` | string | Yes | ISO 8601 start time |
+| `end` | string | Yes | ISO 8601 end time |
+| `description` | string | No | Event description |
+| `attendees` | list | No | List of email addresses |
+
+**Returns:** Event ID and link
+
+#### calendar_list_events
+
+List events in a date range.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `start` | string | Yes | — | ISO 8601 start date |
+| `end` | string | Yes | — | ISO 8601 end date |
+| `max_results` | int | No | `10` | Maximum events to return |
+
+**Returns:** List of events with details
+
+#### calendar_search_events
+
+Search events by keyword.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `query` | string | Yes | — | Search query |
+| `max_results` | int | No | `10` | Maximum events to return |
+
+**Returns:** List of matching events
+
+---
+
+### Checkpoint Tools
+
+Save and restore execution checkpoints.
+
+#### create_checkpoint_tool
+
+Create a checkpoint saving tool.
+
+**Returns:** `checkpoint` function that saves state
+
+#### add
+
+Save a checkpoint with custom metadata.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `session_id` | string | Yes | Session identifier |
+| `state` | dict | Yes | State to save |
+| `note` | string | No | Optional note |
+
+**Returns:** Checkpoint ID
+
+#### summary
+
+Get checkpoint summary for a session.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `session_id` | string | Yes | Session identifier |
+
+**Returns:** List of checkpoints with metadata
+
+#### clear
+
+Clear old checkpoints.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `session_id` | string | Yes | — | Session identifier |
+| `keep_count` | int | No | `5` | Number of checkpoints to retain |
+
+**Returns:** Clear confirmation
+
+---
+
+### Email Tools
+
+SMTP email sending and receiving.
+
+**Configuration:** Requires `services.email.smtp.*` in `.cogtrix.yaml`.
+
+#### send_email
+
+Send an email message.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `to` | string | Yes | Recipient email address |
+| `subject` | string | Yes | Email subject |
+| `body` | string | Yes | Email body content |
+| `attachments` | list | No | List of file paths |
+
+**Returns:** Message ID
+
+#### read_email
+
+Read emails from inbox.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `max_messages` | int | No | `10` | Maximum messages to return |
+| `unread_only` | bool | No | `true` | Only unread messages |
+
+**Returns:** List of messages with headers and content
+
+#### search_email
+
+Search emails by criteria.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `query` | string | Yes | — | Search query (e.g., `from:foo@example.com`) |
+| `max_messages` | int | No | `10` | Maximum messages to return |
+
+**Returns:** List of matching messages
+
+---
+
+### Extend Run Tools
+
+Extend execution time beyond initial timeout.
+
+#### extend_run
+
+Request additional execution time.
+
+**Returns:** Extension granted confirmation
+
+#### request_extension
+
+Request extension with reason.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `reason` | string | Yes | Reason for extension |
+
+**Returns:** Extension decision
+
+#### reset
+
+Reset the run timer.
+
+**Returns:** Timer reset confirmation
+
+---
+
+### Generate Tests Tools
+
+Automated test generation.
+
+#### generate_tests
+
+Generate unit tests for code.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `code` | string | Yes | Source code to test |
+| `framework` | string | No | Test framework (`pytest`, `unittest`) |
+
+**Returns:** Generated test file content
+
+---
+
+### GitHub Tools
+
+GitHub API integration.
+
+**Configuration:** Requires `services.github.token` in `.cogtrix.yaml`.
+
+#### gh_create_issue
+
+Create a new GitHub issue.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `title` | string | Yes | Issue title |
+| `body` | string | Yes | Issue description |
+| `labels` | list | No | List of label names |
+| `assignees` | list | No | List of assignee usernames |
+
+**Returns:** Issue URL and number
+
+#### gh_comment_issue
+
+Add a comment to an issue.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `issue_number` | int | Yes | Issue number |
+| `body` | string | Yes | Comment content |
+
+**Returns:** Comment URL
+
+#### gh_list_prs
+
+List pull requests.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `state` | string | No | `open` | Filter by state (`open`, `closed`, `all`) |
+| `limit` | int | No | `20` | Maximum results |
+
+**Returns:** List of PRs with metadata
+
+#### gh_get_file
+
+Get file contents from a repository.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `owner` | string | Yes | Repository owner |
+| `repo` | string | Yes | Repository name |
+| `path` | string | Yes | File path |
+| `branch` | string | No | Branch name |
+
+**Returns:** File content and metadata
+
+---
+
+### Goal Tools
+
+Goal management and tracking.
+
+#### set_goal
+
+Create a new goal.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `title` | string | Yes | Goal title |
+| `description` | string | No | Goal description |
+| `deadline` | string | No | ISO 8601 deadline |
+
+**Returns:** Goal ID
+
+#### add_subgoal
+
+Add a subgoal to an existing goal.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `goal_id` | string | Yes | Parent goal ID |
+| `title` | string | Yes | Subgoal title |
+
+**Returns:** Subgoal ID
+
+#### complete_goal
+
+Mark a goal as complete.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `goal_id` | string | Yes | Goal ID |
+
+**Returns:** Completion confirmation
+
+#### abandon_goal
+
+Mark a goal as abandoned.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `goal_id` | string | Yes | Goal ID |
+
+**Returns:** Abandonment confirmation
+
+#### list_goals
+
+List all goals.
+
+**Returns:** List of goals with status
+
+---
+
+### Report Progress Tools
+
+Progress reporting during long operations.
+
+#### report_progress
+
+Update progress on a task.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `message` | string | Yes | Progress message |
+| `percentage` | float | No | Completion percentage (0-100) |
+
+**Returns:** Progress update confirmation
+
+---
+
+### Self-Improvement Tools
+
+Agent self-modification.
+
+#### self_improve
+
+Run self-improvement cycle.
+
+**Returns:** Improvement recommendations and feedback
+
+---
+
+### Search Tools (Additional)
+
+#### exa_search
+
+Search the web using Exa AI.
+
+**Configuration:** Requires `services.exa.api_key` in `.cogtrix.yaml`.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `query` | string | Yes | Search query |
+
+**Returns:** Search results with URLs
+
+#### exa_find_similar
+
+Find similar web pages.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `url` | string | Yes | URL to find similar pages for |
+
+**Returns:** Similar page URLs
+
+#### exa_get_contents
+
+Extract content from web pages.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `urls` | list | Yes | URLs to extract |
+| `text` | bool | No | Extract text only |
+
+**Returns:** Extracted content
+
+#### serpapi_search
+
+Search using SerpAPI (Google Search).
+
+**Configuration:** Requires `services.serpapi.api_key` in `.cogtrix.yaml`.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `query` | string | Yes | Search query |
+
+**Returns:** Search results with organic and featured snippets
+
+#### searxng_search
+
+Search using SearXNG instance.
+
+**Configuration:** Requires `services.searxng.url` in `.cogtrix.yaml`.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `query` | string | Yes | Search query |
+
+**Returns:** Search results
 
 ---
 
 ## Slack Messaging
-
-### cogtrix_slack_post_message
 
 Post a message to a Slack channel with automatic markdown-to-mrkdwn conversion. Supports **bold**, tables, and headings.
 
@@ -1455,8 +1973,36 @@ cogtrix_slack_post_message(
 
 ---
 
+**Configuration:** Requires `services.slack.bot_token` in `.cogtrix.yaml`.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `channel` | string | Yes | Slack channel ID (e.g., `C0123456789`) |
+| `text` | string | Yes | Message text (supports markdown) |
+| `blocks` | array | No | Optional block structure for rich messaging |
+
+**Example:**
+```python
+cogtrix_slack_post_message(
+    channel="C0123456789",
+    text="**Task Complete!**\n\nThe analysis is ready. See details in the report."
+)
+```
+
+**Returns:** Message timestamp and success status
+
+---
+
 ## See Also
 
+- [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
+- [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide
+- [RAG_GUIDE.md](RAG_GUIDE.md) — Knowledge base setup
+- [WHATSAPP_GUIDE.md](WHATSAPP_GUIDE.md) — WhatsApp assistant setup
+- [TELEGRAM_GUIDE.md](TELEGRAM_GUIDE.md) — Telegram assistant setup
 - [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
 - [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide

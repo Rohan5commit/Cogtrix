@@ -122,8 +122,49 @@ You: Send alice "Hello from Cogtrix!"
 
 ## Using Docker Compose
 
-> **Note:** A production-ready `docker-compose.yml` is not yet included in the
-> repository. The section below describes the intended setup for when it ships.
+A production-ready `docker-compose.yml` is included in the repository at
+`docker/docker-compose.yml`. It runs Cogtrix and WaHa together with proper
+service definitions, health checks, and volume mounts.
+
+### Quick Start
+
+1. Copy configuration templates:
+   ```bash
+   cp config/cogtrix.env.example config/cogtrix.env
+   cp config/cogtrix.yml.example config/cogtrix.yml
+   ```
+
+2. Fill in your API keys and settings in `config/cogtrix.env` and `config/cogtrix.yml`
+
+3. Start the services:
+   ```bash
+   cd docker
+   docker compose up -d
+   ```
+
+The compose file defines:
+
+- **cogtrix-init** — Init container that creates data directories with correct ownership
+- **cogtrix** — Main FastAPI backend on port 8000
+- **waha** — WaHa proxy on port 3000 (dashboard for QR code scanning)
+
+### Environment Variables
+
+Set in `config/cogtrix.env`:
+
+- `COGTRIX_JWT_SECRET` — Random 32+ char string for JWT signing
+- `OPENAI_API_KEY` (or `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`)
+- `COGTRIX_WHATSAPP_URL=http://waha:3000` (pre-configured in the compose file)
+
+### Volumes
+
+The compose file mounts:
+- `cogtrix-data:/data` — Persistent storage for history, knowledge base, vector DB, logs, and output
+
+---
+
+For advanced configurations, edit `docker/docker-compose.yml` directly or use
+`docker compose -f custom-compose.yml up` with your own overrides.
 
 For a production-like deployment, use Docker Compose to run both Cogtrix and
 Waha together. You will need a `docker-compose.yml` that defines:

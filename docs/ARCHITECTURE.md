@@ -144,7 +144,7 @@ src/
 │   │       ├── messages.py      # MessageRepository
 │   │       ├── tokens.py        # RefreshTokenRepository
 │   │       ├── api_keys.py      # ApiKeyRepository
-│   │       ├── organization.py  # OrganizationRepository (multi-tenancy)
+│   │       ├── organizations.py  # OrganizationRepository (multi-tenancy)
 │   │       ├── teams.py         # TeamRepository, TeamMembershipRepository
 │   │       ├── workspaces.py    # WorkspaceRepository
 │   │       ├── plans.py         # PlanRepository
@@ -406,12 +406,16 @@ User Input
 | `/verbose` | `/v` | Toggle verbose logging |
 | `/paste` | `/P` | Enter multi-line paste mode |
 | `/clear` | `/c` | Clear conversation history |
-
-Hidden commands (not in `/help` listing):
-
-| Command | Aliases | Description |
-|---------|---------|-------------|
-| `/system_prompt` | `/sp` | Display the full system prompt |
+| `/agents` | | List and manage sub-agents |
+| `/compact` | | Compact conversation context |
+| `/export` | | Export conversation |
+| `/goal` | | Goal management commands |
+| `/memory` | | Memory mode inspection |
+| `/retry` | | Retry last turn |
+| `/spawn` | | Spawn sub-agent |
+| `/tasks` | | Task management |
+| `/undo` | | Undo last action |
+| `/viewport` | | Viewport management |
 
 ### 3. Orchestration Layer (`src/orchestration/`)
 
@@ -577,6 +581,15 @@ Classifies user prompts to determine which pipeline branches to activate.
 | `classify_task_ownership(prompt, llm, ...)` | 3-layer ownership pipeline: structural regex → optional LLM micro-call (10s timeout) → reversibility override |
 
 Each `ThinkCategory` defines keywords for fast pattern matching, a `gather_template` for Stage 1 data collection, an `analysis_preamble` and `stage2_task_framing` for the deep_think call, and a `tool_intensive` flag. When `tool_intensive=True`, automatic `_force_deep_think` is suppressed in normal prompts — the `/think` command still works.
+
+**Available Orchestration Modules:**
+- `nodes/__init__.py` — Sub-package exports
+- `nodes/call_model.py` — LLM call execution and streaming
+- `nodes/process_tools.py` — Tool invocation and parallel execution
+- `nodes/recovery.py` — Error recovery and retry logic
+- `phases.py` — Execution phases (research, deep_think, execution)
+- `reflection_delegate.py` — Reflection sub-agent
+- `research_delegate.py` — Research sub-agent
 
 #### 3f. Context Compression (`src/orchestration/compression.py`)
 
@@ -873,6 +886,9 @@ Pluggable memory management with multiple modes and a shared hybrid layer.
                     │  │ Summarizer  │  │  ← src/memory/summarizer.py
                     │  │ (LLM-based) │  │
                     │  └─────────────┘  │
+                    │  │ Distiller   │  │  ← src/memory/distillation.py
+                    │  │ (fact extraction) │
+                    │  └─────────────┘  │
                     │  ┌─────────────┐  │
                     │  │VectorStore  │  │  ← src/memory/recall.py
                     │  │(FAISS, opt.)│  │
@@ -914,6 +930,21 @@ class BaseMemoryManager(ABC):
 **Token-Aware Trimming:** `prepare_messages_with_context()` in `src/agent/core.py` estimates total token count before sending to the LLM and trims the oldest history messages (or truncates oversized individual messages) to fit the context window.
 
 **Session ID Sanitization:** `_sanitize_session_id()` in `src/memory/manager.py` (shared helper) replaces `..`, `/`, `\`, and null bytes in session IDs before use as filesystem paths, then enforces `resolve()` + prefix containment.
+
+**Available Memory Modules:**
+- `base.py` — Base memory manager and mode interface
+- `manager.py` — Shared session ID sanitization and hybrid memory logic
+- `context.py` — Context preparation utilities
+- `distillation.py` — Fact extraction from summaries
+- `factory.py` — Mode creation and configuration
+- `facts.py` — Fact storage and management
+- `tier_cache.py` — Tiered caching for embeddings and summaries
+- `mode_selector.py` — Mode switching logic
+- `summarizer.py` — LLM-based summarization
+- `recall.py` — FAISS vector search and semantic recall
+- `modes/conversation.py` — Conversation mode implementation
+- `modes/code.py` — Code mode implementation
+- `modes/reasoning.py` — Reasoning mode implementation
 
 ### 10. Prompt Optimizer (`src/prompt/optimizer.py`)
 
