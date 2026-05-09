@@ -252,10 +252,24 @@ class MessageHandler:
             "--jq",
             ".number",
         ]
+        # Bound the subprocess so a hung GitHub API request (network
+        # partition, rate limit, gh-CLI auth wait) cannot freeze the
+        # surrounding ``with session.lock:`` block and permanently block
+        # every message for this chat (issue #906).  Five seconds is
+        # generous for a well-behaved gh api round-trip and short enough
+        # that a stuck call doesn't accumulate user-visible latency.
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
         except FileNotFoundError:
             log.debug("PR validation skipped — gh CLI not available")
+            return True
+        except subprocess.TimeoutExpired:
+            log.warning(
+                "PR validation timed out after 5s for PR #%d in %s — "
+                "skipping validation to avoid blocking session lock",
+                pr_number,
+                github_repo,
+            )
             return True
 
         if result.returncode != 0:

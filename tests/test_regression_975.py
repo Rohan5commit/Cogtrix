@@ -415,35 +415,53 @@ class TestBug906SubprocessTimeout:
         result = handler._pr_reference_is_valid(42)
         assert result is True, "Validation must return True (graceful skip) when gh CLI unavailable"
 
-    @pytest.mark.xfail(
-        reason="Fix commit 341999d (timeout=5) not yet merged to next",
-        strict=True,
-    )
     def test_subprocess_validation_uses_timeout(self):
         """subprocess.run calls for PR validation must include a timeout.
 
-        The fix (commit 341999d) adds ``timeout=5`` to the subprocess.run
-        call. This test verifies the pattern by confirming that the method
-        uses subprocess.run with named timeout kwarg support.
-
-        This test is marked ``xfail(strict=True)`` — it will XPASS (unexpected
-        pass) when the fix lands on ``next``, signaling that the regression
-        guard is met.
+        The fix adds ``timeout=5`` to the subprocess.run call so a hung
+        GitHub API request cannot freeze the per-session lock that
+        surrounds ``_prepare_outbound_text``.  A future revert that
+        drops the timeout would re-open the chat-freeze hazard, so this
+        test pins the contract via static source inspection.
         """
         import inspect
 
         from src.assistant.handler import MessageHandler
 
         source = inspect.getsource(MessageHandler._pr_reference_is_valid)
-        # Verify subprocess.run is called; the source should contain the
-        # timeout parameter after the fix lands.
         assert "subprocess.run" in source, "Must use subprocess.run for validation"
-        # The fix adds timeout= — verify it's present in any form.
         has_timeout = "timeout=" in source.replace(" ", "")
         assert has_timeout, (
             "subprocess.run must include timeout= parameter to prevent indefinite hang "
-            "(see commit 341999d)"
+            "and chat-freeze under network partition / GitHub rate limit"
         )
+
+    def test_pr_validation_returns_true_on_timeout(self, monkeypatch):
+        """When gh hangs and the timeout fires, ``_pr_reference_is_valid``
+        must return ``True`` (graceful skip) rather than raise.  Raising
+        would propagate up through ``_prepare_outbound_text`` while the
+        session lock is held, surfacing as a hard error to the user
+        instead of an unvalidated-but-delivered message.
+        """
+        import shutil as shutil_mod
+        import subprocess as subprocess_mod
+
+        from src.assistant.handler import MessageHandler
+
+        handler = MessageHandler.__new__(MessageHandler)
+        handler._github_default_repo = "owner/repo"
+
+        # Pretend gh is on PATH so the validation call actually runs.
+        monkeypatch.setattr(shutil_mod, "which", lambda _x: "/usr/bin/gh")
+
+        def _hang(*args, **kwargs):
+            raise subprocess_mod.TimeoutExpired(cmd=args[0], timeout=5)
+
+        monkeypatch.setattr("src.assistant.handler.subprocess.run", _hang)
+
+        # Must NOT raise — must return True (skip) so the surrounding
+        # session lock is released and the message is delivered.
+        assert handler._pr_reference_is_valid(42) is True
 
 
 # ───────────────────────────────────────────────────────────────────────────
