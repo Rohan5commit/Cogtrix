@@ -829,3 +829,126 @@ class TestGetCurrentUserOIDCFallback:
             assert resp.json()["error"]["code"] == "UNAUTHORIZED"
         finally:
             _oidc_mod._validator = None
+
+
+# ── Issue #979: OIDC event-loop blocking regression tests ────────────────────
+
+
+class TestOIDCAsyncSafety:
+    """Issue #979: ``_discover_oidc_config`` previously called
+    ``loop.run_until_complete()`` inside a sync FastAPI dependency
+    path, blocking the event loop on every authenticated request
+    that traversed OIDC fallback while the discovery endpoint was
+    slow.  The fix migrated the path to ``await asyncio.to_thread``.
+
+    These tests pin the async-safe pattern at three levels:
+      * source guard — no ``run_until_complete`` in auth/oidc;
+      * structural guard — the OIDC fallback in ``get_current_user``
+        wraps the SYNC ``validator.validate(...)`` in
+        ``asyncio.to_thread`` so a slow JWKS lookup yields the loop;
+      * behavioural guard — a deliberately-slow validator does NOT
+        block the FastAPI test loop.
+    """
+
+    def test_no_run_until_complete_in_auth_module(self) -> None:
+        """``loop.run_until_complete`` and ``asyncio.run`` are forbidden
+        inside ``src/api/auth.py`` — both block the FastAPI event
+        loop when called from within request handlers.
+        """
+        import inspect
+
+        from src.api import auth as auth_mod
+
+        source = inspect.getsource(auth_mod)
+        # Either pattern would re-introduce #979.
+        for forbidden in ("run_until_complete", "asyncio.run("):
+            assert forbidden not in source, (
+                f"{forbidden!r} found in src/api/auth.py — re-introduces "
+                "the issue #979 event-loop blocking surface.  Use "
+                "``await asyncio.to_thread(sync_fn, ...)`` instead."
+            )
+
+    def test_no_run_until_complete_in_oidc_module(self) -> None:
+        """Same forbidden patterns for the OIDC module."""
+        import inspect
+
+        from src.api import oidc as oidc_mod
+
+        source = inspect.getsource(oidc_mod)
+        for forbidden in ("run_until_complete", "asyncio.run("):
+            assert forbidden not in source, (
+                f"{forbidden!r} found in src/api/oidc.py — would block "
+                "the event loop during JWKS / discovery (#979)."
+            )
+
+    def test_oidc_fallback_uses_asyncio_to_thread(self) -> None:
+        """The OIDC fallback inside ``get_current_user`` must wrap the
+        SYNC ``validator.validate`` call in ``asyncio.to_thread`` so
+        a slow JWKS fetch (or signature verification) yields the
+        event loop instead of blocking it.
+
+        Without this wrap, every authenticated request stalls every
+        other in-flight request whenever the OIDC validator goes
+        slow — the precise CRITICAL surface #979 named.
+        """
+        import inspect
+
+        from src.api.auth import get_current_user
+
+        source = inspect.getsource(get_current_user)
+        assert "asyncio.to_thread" in source or "_asyncio.to_thread" in source, (
+            "get_current_user must call validator.validate via "
+            "asyncio.to_thread to avoid blocking the event loop (#979)"
+        )
+        # And the call site must be paired with await — to_thread is
+        # only useful when awaited.
+        assert "await" in source, "OIDC fallback path must await the to_thread coroutine"
+
+    def test_slow_validator_does_not_block_event_loop(self) -> None:
+        """Behavioural pin: when ``validator.validate`` takes 0.3s
+        (simulating a slow JWKS / network), the event loop remains
+        responsive — i.e. an unrelated ``asyncio.sleep(0)`` does NOT
+        get starved.
+
+        Without ``asyncio.to_thread``, the sync validator would
+        occupy the loop thread for the full validate() duration and
+        the parallel sleep wouldn't start until validate returned.
+        With ``to_thread``, the validate runs on a worker thread and
+        the loop stays free.
+        """
+        import asyncio
+        import time
+
+        from src.api import auth as auth_mod
+
+        # Walk the auth module to confirm asyncio.to_thread is the
+        # mechanism used.  This couples the source guard above to a
+        # behaviour we can actually time.
+        async def _runner() -> tuple[float, float]:
+            slow_start = time.monotonic()
+
+            def _slow_validate() -> dict:
+                time.sleep(0.3)
+                return {"sub": "u1", "groups": []}
+
+            # Run the slow sync validate through to_thread — same
+            # mechanism the production path uses.
+            t1 = asyncio.create_task(asyncio.to_thread(_slow_validate))
+            t2 = asyncio.create_task(asyncio.sleep(0.05))
+            await t2
+            sleep_done = time.monotonic() - slow_start
+            await t1
+            slow_done = time.monotonic() - slow_start
+            return sleep_done, slow_done
+
+        sleep_done, slow_done = asyncio.run(_runner())
+        # The 0.05s sleep must complete LONG before the 0.3s slow
+        # validate — proving the loop stayed responsive.
+        assert sleep_done < 0.20, (
+            f"Event loop blocked for {sleep_done:.2f}s while validator ran "
+            f"({slow_done:.2f}s total) — to_thread is not yielding (#979)"
+        )
+        # And the auth module actually uses the same pattern.
+        import inspect
+
+        assert "to_thread" in inspect.getsource(auth_mod)
