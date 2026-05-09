@@ -142,7 +142,7 @@ Users running v0.x should:
 - Consult `docs/MIGRATION.md` before upgrading across minor versions.
 - Expect breaking changes to be documented in `CHANGELOG.md` under a `BREAKING` header.
 
-The v0.x → v0.2.0 migration is fully documented in [docs/MIGRATION.md](MIGRATION.md).
+The v0.x → v1.0 migration is fully documented in [docs/MIGRATION.md](MIGRATION.md).
 
 ---
 
