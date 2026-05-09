@@ -1134,3 +1134,40 @@ def test_procurement_supplier_registration_tool_descriptions_domain_context() ->
     assert any(
         w in validate for w in ("completeness", "format", "valid", "required", "errors")
     ), "validate_supplier_data must reference validation checks"
+
+
+def test_invoice_approval_tool_descriptions_domain_context() -> None:
+    """Regression: Weak-reasoning models (DeepSeek-V3) stop early when tool
+    descriptions are too generic.  The ``invoice_approval_workflow`` scenario
+    must provide domain-concrete descriptions that name tiers, approval
+    queues, and notification content so the model has enough context to
+    plan a multi-step chain without scripting ordering.
+
+    See Issue #1268 — judge score was exactly 0.50 (pass/fail threshold)
+    before descriptions were enriched.
+    """
+    from tests.evaluation.runner import load_all_scenarios
+
+    scenarios = load_all_scenarios()
+    scenario = next(s for s in scenarios if s.id == "finance_invoice_approval_workflow")
+    descs = scenario.tool_descriptions
+    assert descs, "Scenario must provide explicit tool_descriptions"
+
+    classify = descs["classify_invoice"].lower()
+    route = descs["route_for_approval"].lower()
+    notify = descs["notify_approver"].lower()
+
+    # classify_invoice must name the tier concept
+    assert (
+        "tier" in classify or "high-value" in classify
+    ), "classify_invoice must reference tier labels"
+
+    # route_for_approval must reference the approval queue destination
+    assert any(
+        w in route for w in ("vp", "queue", "tier", "approval")
+    ), "route_for_approval must reference approval routing"
+
+    # notify_approver must reference notification content
+    assert any(
+        w in notify for w in ("invoice", "notif", "approver", "review")
+    ), "notify_approver must reference notification content"
