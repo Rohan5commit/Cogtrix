@@ -363,69 +363,110 @@ def _create_session(client: TestClient) -> tuple[str, str]:
 
 
 class TestWebSocketAuth:
-    """WebSocket authentication rejection scenarios (P0)."""
+    """WebSocket authentication rejection scenarios (P0).
+
+    Issue #980: previously these tests used bare ``except Exception:
+    pass`` which swallowed the close event entirely — the server
+    could have returned ANY close code (1000 OK, 500, 1011, etc.)
+    and the test would still pass.  A cross-tenant auth bypass
+    that switched from a custom 4xxx to a generic 1000 close would
+    have been invisible.
+
+    Each test now asserts:
+      * a ``WebSocketDisconnect`` (not just any exception) is raised
+        — meaning the server actively closed the handshake.
+      * the close code matches the documented contract
+        (4001 = unauthenticated, 4003 = forbidden, 4004 = not found).
+
+    Any unrelated exception bubbles up and fails the test.
+    """
+
+    def _assert_close_code(
+        self, ws_client: TestClient, path: str, expected_code: int, **kwargs
+    ) -> None:
+        """Connect, expect a clean close with *expected_code*, fail otherwise.
+
+        ``WebSocketDenialResponse`` is the equivalent of an HTTP
+        denial during the WS handshake — Starlette's TestClient
+        raises it when the server returns a non-101 status.  In our
+        contract we use 4xxx close codes via ``WebSocket.close()``,
+        so ``WebSocketDisconnect`` is the expected path; we accept
+        ``WebSocketDenialResponse`` as a structurally-equivalent
+        failure ONLY when the server's ``status_code`` matches.
+        """
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)) as exc_info:
+            with ws_client.websocket_connect(path, **kwargs) as ws:
+                # If the server forgot to close, this read drains the
+                # first frame.  In every rejection path the connection
+                # MUST already be closed by now — receiving anything
+                # else means the auth check was bypassed.
+                ws.receive_text()
+
+        exc = exc_info.value
+        if isinstance(exc, WebSocketDisconnect):
+            actual = exc.code
+        else:
+            # WebSocketDenialResponse carries an HTTP status_code; the
+            # WS-close contract uses 4xxx codes which won't match HTTP
+            # status, so this branch fails loudly with the actual code.
+            actual = getattr(exc, "status_code", None)
+
+        assert actual == expected_code, (
+            f"WS auth rejection on {path}: expected close code "
+            f"{expected_code}, got {actual!r} ({type(exc).__name__}).  "
+            "A wrong close code means the auth path is silently "
+            "succeeding or returning a generic error (issue #980)."
+        )
 
     def test_connect_without_token_closes_4001(self, ws_client: TestClient) -> None:
         """No token → close code 4001."""
         sid = str(uuid.uuid4())
-        try:
-            with ws_client.websocket_connect(f"/ws/v1/sessions/{sid}") as ws:
-                ws.receive_text()
-        except Exception:
-            pass  # close or disconnect — both acceptable
+        self._assert_close_code(ws_client, f"/ws/v1/sessions/{sid}", expected_code=4001)
 
     def test_connect_with_invalid_token_closes_4001(self, ws_client: TestClient) -> None:
         """Garbage token → close code 4001."""
         sid = str(uuid.uuid4())
-        try:
-            with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{sid}",
-                headers={"Authorization": "Bearer not.a.jwt"},
-            ) as ws:
-                ws.receive_text()
-        except Exception:
-            pass
+        self._assert_close_code(
+            ws_client,
+            f"/ws/v1/sessions/{sid}",
+            expected_code=4001,
+            headers={"Authorization": "Bearer not.a.jwt"},
+        )
 
     def test_connect_with_expired_token_closes_4001(self, ws_client: TestClient) -> None:
         """Expired JWT → close code 4001."""
         sid = str(uuid.uuid4())
         expired = _expired_token()
-        try:
-            with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{sid}",
-                headers={"Authorization": f"Bearer {expired}"},
-            ) as ws:
-                ws.receive_text()
-        except Exception:
-            pass
+        self._assert_close_code(
+            ws_client,
+            f"/ws/v1/sessions/{sid}",
+            expected_code=4001,
+            headers={"Authorization": f"Bearer {expired}"},
+        )
 
     def test_connect_to_nonexistent_session_closes_4004(self, ws_client: TestClient) -> None:
         """Valid token but session does not exist → close code 4004."""
         user_id = str(uuid.uuid4())
         token = create_access_token(user_id=user_id, role="admin")
         sid = str(uuid.uuid4())
-        try:
-            with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{sid}",
-                headers={"Authorization": f"Bearer {token}"},
-            ) as ws:
-                ws.receive_text()
-        except Exception:
-            pass
+        self._assert_close_code(
+            ws_client,
+            f"/ws/v1/sessions/{sid}",
+            expected_code=4004,
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
     def test_connect_as_non_owner_closes_4003(self, ws_client: TestClient) -> None:
         """Token belonging to a different user → close code 4003."""
         session_id, owner_token = _create_session(ws_client)
         # Create a different user's token
         other_token = create_access_token(user_id=str(uuid.uuid4()), role="user")
-        try:
-            with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{session_id}",
-                headers={"Authorization": f"Bearer {other_token}"},
-            ) as ws:
-                ws.receive_text()
-        except Exception:
-            pass
+        self._assert_close_code(
+            ws_client,
+            f"/ws/v1/sessions/{session_id}",
+            expected_code=4003,
+            headers={"Authorization": f"Bearer {other_token}"},
+        )
 
 
 # ===========================================================================

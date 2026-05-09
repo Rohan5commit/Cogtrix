@@ -45,6 +45,8 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
     create_async_engine,
 )
 from sqlalchemy.pool import StaticPool
+from starlette.testclient import WebSocketDenialResponse  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Environment setup — must happen before any src.api imports
@@ -516,45 +518,50 @@ class TestMessageRestEndpoints:
 class TestWebSocketLifecycle:
     """Tests for the WS /ws/v1/sessions/{id} endpoint."""
 
+    def _expect_ws_close_code(
+        self, client: TestClient, path: str, expected_code: int, **kwargs
+    ) -> None:
+        """Issue #980: assert the WS rejection close code matches the
+        documented contract.  Replaces the previous bare ``except
+        Exception: pass`` which silently accepted ANY close code or
+        crash — including a generic 1000 OK that would have masked
+        a cross-tenant auth bypass.
+        """
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)) as exc_info:
+            with client.websocket_connect(path, **kwargs) as ws:
+                ws.receive_text()
+        exc = exc_info.value
+        actual = (
+            exc.code if isinstance(exc, WebSocketDisconnect) else getattr(exc, "status_code", None)
+        )
+        assert actual == expected_code, (
+            f"WS rejection on {path}: expected close code {expected_code}, "
+            f"got {actual!r} ({type(exc).__name__}) — auth path may be bypassed (#980)"
+        )
+
     def test_ws_rejects_missing_token(self, client: TestClient) -> None:
         """WebSocket without a token should be closed with code 4001."""
-        with client.websocket_connect(f"/ws/v1/sessions/{uuid.uuid4()}") as ws:
-            # Server sends close frame; receive until disconnect.
-            try:
-                ws.receive_text()
-            except Exception:
-                pass
+        self._expect_ws_close_code(client, f"/ws/v1/sessions/{uuid.uuid4()}", expected_code=4001)
 
     def test_ws_rejects_invalid_token(self, client: TestClient) -> None:
         """WebSocket with an invalid token should be closed with code 4001."""
-        bad_token = "not.a.valid.token"
-        try:
-            with client.websocket_connect(
-                f"/ws/v1/sessions/{uuid.uuid4()}",
-                headers={"Authorization": f"Bearer {bad_token}"},
-            ) as ws:
-                try:
-                    ws.receive_text()
-                except Exception:
-                    pass
-        except Exception:
-            pass  # Connection refused / closed is expected.
+        self._expect_ws_close_code(
+            client,
+            f"/ws/v1/sessions/{uuid.uuid4()}",
+            expected_code=4001,
+            headers={"Authorization": "Bearer not.a.valid.token"},
+        )
 
     def test_ws_rejects_unknown_session(self, client: TestClient) -> None:
-        """WebSocket for an unknown session should be closed after auth."""
+        """WebSocket for an unknown session should be closed with 4004."""
         user_id = str(uuid.uuid4())
         token = create_access_token(user_id=user_id, role="admin")
-        try:
-            with client.websocket_connect(
-                f"/ws/v1/sessions/{uuid.uuid4()}",
-                headers={"Authorization": f"Bearer {token}"},
-            ) as ws:
-                try:
-                    ws.receive_text()
-                except Exception:
-                    pass
-        except Exception:
-            pass  # Connection closure is expected.
+        self._expect_ws_close_code(
+            client,
+            f"/ws/v1/sessions/{uuid.uuid4()}",
+            expected_code=4004,
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
     @pytest.mark.timeout(10)
     def test_ws_ping_pong(self, client: TestClient) -> None:
