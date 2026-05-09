@@ -141,3 +141,133 @@ class TestWriteSessionMetrics:
         data = json.loads(out_file.read_text(encoding="utf-8"))
         assert data["session_id"] == "a1b2c3d4"
         assert "metrics" in data
+
+
+# ── Issue #1011: _compute_wshr per-search isolation ──────────────────────────
+
+
+class TestComputeWshrPerSearch:
+    """Issue #1011: ``_compute_wshr`` previously called
+    ``data.tool_calls.index("search_web", 0)`` on every loop
+    iteration, always returning the index of the FIRST search_web.
+    With N searches the result was always 0% or 100%, never a
+    partial score.
+
+    The fix uses ``start = idx + 1`` to advance past the previous
+    match.  These tests exercise ``_compute_wshr`` directly (the
+    existing integration test goes through the log parser);
+    direct testing pins the function's contract in isolation so a
+    refactor that breaks the offset advance would fail CI even if
+    no full log fixture covered the case.
+    """
+
+    def _data(self, tool_calls: list[str]):  # type: ignore[no-untyped-def]
+        """Build a minimal _SessionData stub with only the fields
+        ``_compute_wshr`` reads.
+        """
+        from src.analysis.session_metrics import _SessionData
+
+        return _SessionData(
+            tool_calls=list(tool_calls),
+            # ``searches`` carries one entry per search_web call —
+            # the values (line numbers in the real parser) are not
+            # read by _compute_wshr, only the count is.
+            searches=[i for i, t in enumerate(tool_calls) if t == "search_web"],
+        )
+
+    def test_wshr_two_of_four_searches_hit_returns_50(self) -> None:
+        """4 searches; HIT/MISS pattern alternating gives 50%.
+
+        The "next 5 tool calls" window overlaps when searches are
+        adjacent, so each search is padded with 5 discovery tools
+        to isolate its evaluation window.
+        """
+        from src.analysis.session_metrics import _compute_wshr
+
+        # Pattern: MISS, HIT, MISS, HIT — separated by 5 list_directory
+        # padding so each search's next-5 window is isolated.
+        ld5 = ["list_directory"] * 5
+        tools = (
+            ["search_web", *ld5]  # search 1 — all discovery → MISS
+            + ["search_web", "write_file", *ld5[:4]]  # search 2 — HIT
+            + ["search_web", *ld5]  # search 3 — MISS
+            + ["search_web", "patch_file"]  # search 4 — HIT
+        )
+        data = self._data(tools)
+        wshr = _compute_wshr(data)
+        assert wshr == 50.0, (
+            f"WSHR for 2-of-4 searches with hits should be 50.0, got {wshr}.  "
+            "The pre-#1011 buggy implementation would have returned 0.0 or "
+            "100.0 — a partial score is the actual proof the per-search "
+            "offset advance is working."
+        )
+
+    def test_wshr_three_of_four_searches_hit_returns_75(self) -> None:
+        """4 searches, 3 hits — guards that the partial score is not
+        coincidentally always 50.0."""
+        from src.analysis.session_metrics import _compute_wshr
+
+        ld5 = ["list_directory"] * 5
+        tools = (
+            ["search_web", "write_file", *ld5[:4]]  # HIT
+            + ["search_web", "patch_file", *ld5[:4]]  # HIT
+            + ["search_web", *ld5]  # MISS
+            + ["search_web", "edit_file"]  # HIT
+        )
+        data = self._data(tools)
+        wshr = _compute_wshr(data)
+        assert wshr == 75.0, f"WSHR for 3-of-4 searches with hits should be 75.0, got {wshr}"
+
+    def test_wshr_no_searches_returns_none(self) -> None:
+        """Empty input → None (no metric computable)."""
+        from src.analysis.session_metrics import _compute_wshr
+
+        data = self._data(["read_text_file", "list_directory"])
+        assert _compute_wshr(data) is None
+
+    def test_wshr_single_search_hit(self) -> None:
+        """Single search followed by productive tool → 100%."""
+        from src.analysis.session_metrics import _compute_wshr
+
+        data = self._data(["search_web", "write_file"])
+        assert _compute_wshr(data) == 100.0
+
+    def test_wshr_single_search_miss(self) -> None:
+        """Single search followed only by discovery → 0%."""
+        from src.analysis.session_metrics import _compute_wshr
+
+        data = self._data(["search_web", "list_directory", "read_text_file"])
+        assert _compute_wshr(data) == 0.0
+
+    def test_wshr_searches_in_different_positions_isolated(self) -> None:
+        """The MOST important regression: two non-adjacent searches
+        with different outcomes must produce different per-search
+        results that sum correctly.
+
+        Pre-fix: both iterations would inspect the FIRST search's
+        next-5 slice (write_file present → HIT) and report 100%.
+        Post-fix: second iteration finds search_web at the LATER
+        position and inspects its specific next-5 slice (only
+        discovery → MISS) so result is 50%.
+        """
+        from src.analysis.session_metrics import _compute_wshr
+
+        data = self._data(
+            [
+                "search_web",  # First — followed by write_file (HIT)
+                "write_file",
+                "checkpoint",
+                "read_text_file",
+                "list_directory",
+                "search_web",  # Second — followed only by discovery (MISS)
+                "list_directory",
+                "list_directory",
+                "read_text_file",
+            ]
+        )
+        wshr = _compute_wshr(data)
+        assert wshr == 50.0, (
+            f"Two-search test with HIT + MISS pattern should give 50%, got {wshr}.  "
+            "The pre-#1011 bug would report 100% because both iterations "
+            "would inspect the first search's slice."
+        )
