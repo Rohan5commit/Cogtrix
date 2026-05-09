@@ -60,6 +60,31 @@ def client(engine):
         _app.dependency_overrides.clear()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _register_test_agent():
+    """Register a test agent for agent-list and agent-get endpoint tests.
+
+    The registry is module-scoped, so this runs once per test module.
+    We clear and register a single test agent to ensure consistent test state.
+    """
+    from src.agent.registry import AgentConfig, clear, register
+
+    clear()
+    register(
+        AgentConfig(
+            name="test-agent",
+            description="Test agent for API endpoint validation",
+            system_prompt="You are a test agent.",
+            tools_include=[],
+            tools_exclude=[],
+            model_alias="test-model",
+            memory_mode="conversation",
+            max_steps=10,
+            temperature=0.7,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # Auth helpers
 # ---------------------------------------------------------------------------
@@ -155,6 +180,7 @@ class TestListAgentsResponse:
         )
         assert response.status_code == 200
         data = response.json()["data"]
+        assert len(data) > 0, "No agents registered"
         for agent in data:
             assert "name" in agent
             assert "description" in agent
@@ -174,6 +200,7 @@ class TestListAgentsResponse:
         )
         assert response.status_code == 200
         data = response.json()["data"]
+        assert len(data) > 0, "No agents registered"
         for agent in data:
             assert isinstance(agent["tools_include"], list)
             assert isinstance(agent["tools_exclude"], list)
@@ -186,6 +213,7 @@ class TestListAgentsResponse:
         )
         assert response.status_code == 200
         data = response.json()["data"]
+        assert len(data) > 0, "No agents registered"
         for agent in data:
             assert isinstance(agent["max_steps"], int)
 
@@ -197,6 +225,7 @@ class TestListAgentsResponse:
         )
         assert response.status_code == 200
         data = response.json()["data"]
+        assert len(data) > 0, "No agents registered"
         for agent in data:
             assert isinstance(agent["temperature"], (int, float))
 
@@ -259,13 +288,13 @@ class TestGetAgentAuth:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        if data:
-            agent_name = data[0]["name"]
-            response = client.get(
-                f"/api/v1/agents/{agent_name}",
-                headers={"Authorization": f"Bearer {_user_token()}"},
-            )
-            assert response.status_code == 200
+        assert data, "No agents registered — cannot test single-agent endpoint"
+        agent_name = data[0]["name"]
+        response = client.get(
+            f"/api/v1/agents/{agent_name}",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 200
 
     def test_user_gets_404_for_nonexistent(self, client):
         """Regular users should get 404 NOT_FOUND for non-existent agent."""
@@ -290,16 +319,16 @@ class TestGetAgentResponse:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        if data:
-            agent_name = data[0]["name"]
+        assert data, "No agents registered — cannot test single-agent endpoint"
+        agent_name = data[0]["name"]
 
-            response = client.get(
-                f"/api/v1/agents/{agent_name}",
-                headers={"Authorization": f"Bearer {_user_token()}"},
-            )
-            assert response.status_code == 200
-            agent = response.json()["data"]
-            assert isinstance(agent, dict)
+        response = client.get(
+            f"/api/v1/agents/{agent_name}",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 200
+        agent = response.json()["data"]
+        assert isinstance(agent, dict)
 
     def test_single_agent_has_required_fields(self, client):
         """Single agent response must have all required AgentOut fields."""
@@ -310,25 +339,25 @@ class TestGetAgentResponse:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        if data:
-            agent_name = data[0]["name"]
+        assert data, "No agents registered — cannot test single-agent endpoint"
+        agent_name = data[0]["name"]
 
-            response = client.get(
-                f"/api/v1/agents/{agent_name}",
-                headers={"Authorization": f"Bearer {_user_token()}"},
-            )
-            assert response.status_code == 200
-            agent = response.json()["data"]
+        response = client.get(
+            f"/api/v1/agents/{agent_name}",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 200
+        agent = response.json()["data"]
 
-            assert "name" in agent
-            assert "description" in agent
-            assert "system_prompt" in agent
-            assert "tools_include" in agent
-            assert "tools_exclude" in agent
-            assert "model_alias" in agent
-            assert "memory_mode" in agent
-            assert "max_steps" in agent
-            assert "temperature" in agent
+        assert "name" in agent
+        assert "description" in agent
+        assert "system_prompt" in agent
+        assert "tools_include" in agent
+        assert "tools_exclude" in agent
+        assert "model_alias" in agent
+        assert "memory_mode" in agent
+        assert "max_steps" in agent
+        assert "temperature" in agent
 
     def test_not_found_error_has_correct_code(self, client):
         """404 response must have error.code = AGENT_NOT_FOUND."""
