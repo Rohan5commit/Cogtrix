@@ -1314,7 +1314,7 @@ to avoid adding 500ms–2s to every request.
 | `COGTRIX_WHATSAPP_API_KEY` | Waha API key | `yoursecretkey` |
 | `COGTRIX_WHATSAPP_SESSION` | Waha session name | `default` |
 | `COGTRIX_TELEGRAM_TOKEN` | Telegram bot token | `123456:ABC-DEF...` |
-| `COGTRIX_SLACK_BOT_TOKEN` | Slack bot token for `cogtrix_slack_post_message` tool | `xoxb-...` |
+| `COGTRIX_SLACK_BOT_TOKEN` | Slack bot token for `cogtrix_slack_post_message` tool. Overrides `services.slack.bot_token` from the config file when set to a non-empty value. | `xoxb-...` |
 | `COGTRIX_JWT_SECRET` | JWT signing secret for API mode (min 32 chars, required) | `your-secret-key-at-least-32-chars` |
 | `COGTRIX_DB_URL` | Database URL for API mode (default: SQLite `aiosqlite`) | `postgresql+asyncpg://user:pass@host/db` |
 | `COGTRIX_CORS_ORIGINS` | Comma-separated CORS allowed origins for API mode | `http://localhost:5173,https://app.example.com` |
