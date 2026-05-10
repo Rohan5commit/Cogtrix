@@ -415,6 +415,7 @@ User Input
 | `/spawn` | | Spawn sub-agent |
 | `/tasks` | | Task management |
 | `/undo` | | Undo last action |
+| `/mcp` | | List / restart MCP servers |
 | | | |
 
 ### 3. Orchestration Layer (`src/orchestration/`)
