@@ -139,7 +139,7 @@ models:
     provider: openai_compatible
     display_name: "Llama 3.3 70B (Cerebras)"
     tier: B
-    smoke: true
+    smoke: false  # disabled from smoke 2026-05-10 — model removed by Cerebras (issue #1332)
     env_key: CEREBRAS_API_KEY
     model_id: llama-3.3-70b
     base_url: https://api.cerebras.ai/v1
