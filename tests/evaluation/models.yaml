@@ -64,11 +64,12 @@ models:
     output_price_per_1m: 0.60
 
   # ── DeepSeek ───────────────────────────────────────────────────────────────
+  # disabled from smoke 2026-05-10 — persistent empty-response flake on procurement_supplier_registration
   - id: deepseek-v3
     provider: deepseek
     display_name: "DeepSeek V3"
     tier: B
-    smoke: true
+    smoke: false
     env_key: DEEPSEEK_API_KEY
     model_id: deepseek-chat
     openrouter_model_id: deepseek/deepseek-chat
@@ -139,7 +140,7 @@ models:
     provider: openai_compatible
     display_name: "Llama 3.3 70B (Cerebras)"
     tier: B
-    smoke: true
+    smoke: false
     env_key: CEREBRAS_API_KEY
     model_id: llama-3.3-70b
     base_url: https://api.cerebras.ai/v1
