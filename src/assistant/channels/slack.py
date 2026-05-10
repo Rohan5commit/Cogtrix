@@ -20,11 +20,15 @@ log = logging.getLogger("cogtrix")
 try:
     from slack_sdk import WebClient  # type: ignore[import-untyped,import-not-found]
     from slack_sdk.errors import SlackApiError  # type: ignore[import-untyped,import-not-found]
+    from slack_sdk.http_retry.builtin_handlers import (
+        RateLimitErrorRetryHandler,  # type: ignore[import-untyped,import-not-found]
+    )
 
     _HAS_SLACK = True
 except ImportError:
     WebClient = None  # type: ignore[assignment,misc]
     SlackApiError = Exception  # type: ignore[assignment,misc]
+    RateLimitErrorRetryHandler = None  # type: ignore[assignment,misc]
     _HAS_SLACK = False
 
 _VALID_FILTER_MODES = frozenset({"none", "allow", "ignore", "blacklist"})
@@ -128,7 +132,11 @@ class SlackChannel(Channel):
         self._client: Any = None
         if self._bot_token:
             assert WebClient is not None
-            self._client = WebClient(token=self._bot_token)
+            assert RateLimitErrorRetryHandler is not None
+            self._client = WebClient(
+                token=self._bot_token,
+                retry_handlers=[RateLimitErrorRetryHandler(max_retry_count=3)],
+            )
 
         if self._filter_mode != "none":
             log.info(

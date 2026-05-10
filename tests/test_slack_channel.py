@@ -628,3 +628,42 @@ class TestUserCacheEviction:
 
         assert name == "Alice"
         ch._client.users_info.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# 17. WebClient retry_handlers configuration (issue #1317)
+# ---------------------------------------------------------------------------
+
+
+class TestSlackWebClientRetryHandlers:
+    """Regression tests for Slack WebClient retry_handlers configuration."""
+
+    def test_webclient_configured_with_retry_handlers(self):
+        """WebClient must be initialized with RateLimitErrorRetryHandler."""
+        from src.assistant.channels.slack import SlackChannel
+
+        with (
+            patch("src.assistant.channels.slack._HAS_SLACK", True),
+            patch("src.assistant.channels.slack.WebClient") as mock_webclient,
+        ):
+            cfg = {"bot_token": "xoxb-test-token"}
+            SlackChannel(cfg)
+
+            # Verify WebClient was called with retry_handlers kwarg
+            assert mock_webclient.call_count == 1
+            call_kwargs = mock_webclient.call_args[1]
+            assert "retry_handlers" in call_kwargs
+
+    def test_webclient_retry_handler_max_retry_count(self):
+        """RateLimitErrorRetryHandler must be configured with max_retry_count=3."""
+        from src.assistant.channels.slack import SlackChannel
+
+        with (
+            patch("src.assistant.channels.slack._HAS_SLACK", True),
+            patch("src.assistant.channels.slack.WebClient"),
+            patch("src.assistant.channels.slack.RateLimitErrorRetryHandler") as mock_handler_cls,
+        ):
+            cfg = {"bot_token": "xoxb-test-token"}
+            SlackChannel(cfg)
+
+            mock_handler_cls.assert_called_once_with(max_retry_count=3)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from src.tools import slack_tools as st
@@ -52,7 +54,7 @@ class TestMarkdownToSlackConverter:
         assert not st._is_table_separator("normal")
 
     def test_convert_tables_simple(self) -> None:
-        md = "| Dev | Issues |\n" "|-----|--------|\n" "| C0derR0cks | #333 |\n" "| Flexo | #476 |"
+        md = "| Dev | Issues |\n|-----|--------|\n| C0derR0cks | #333 |\n| Flexo | #476 |"
         result = st._convert_tables(md)
         assert "```" in result
         assert "| Dev | Issues |" in result
@@ -60,7 +62,7 @@ class TestMarkdownToSlackConverter:
         assert "|-----|--------|" not in result  # separator removed
 
     def test_convert_tables_with_regular_text(self) -> None:
-        md = "Header\n" "| A | B |\n" "|---|---|\n" "| 1 | 2 |\n" "Footer"
+        md = "Header\n| A | B |\n|---|---|\n| 1 | 2 |\nFooter"
         result = st._convert_tables(md)
         assert "Header" in result
         assert "Footer" in result
@@ -84,7 +86,7 @@ class TestMarkdownToSlackConverter:
         assert "Regular _italic_ text." in result
 
     def test_code_block_preserved(self) -> None:
-        md = "```python\n" "**not_bold**\n" "# not a heading\n" "```"
+        md = "```python\n**not_bold**\n# not a heading\n```"
         result = st._convert_markdown_to_slack(md)
         assert "**not_bold**" in result
         assert "# not a heading" in result
@@ -124,8 +126,50 @@ class TestSlackPostMessageInput:
 
     def test_missing_channel_id_raises(self) -> None:
         with pytest.raises(ValueError):  # pydantic.ValidationError
-            st.SlackPostMessageInput(text="hello")
+            st.SlackPostMessageInput(text="hello")  # type: ignore[call-arg]
 
     def test_missing_text_raises(self) -> None:
         with pytest.raises(ValueError):  # pydantic.ValidationError
-            st.SlackPostMessageInput(channel_id="C0AVAHW6HJS")
+            st.SlackPostMessageInput(channel_id="C0AVAHW6HJS")  # type: ignore[call-arg]
+
+
+class TestSlackToolsWebClientRetryHandlers:
+    """Regression tests for slack_tools WebClient retry_handlers configuration."""
+
+    def test_configure_slack_tools_webclient_with_retry_handlers(self) -> None:
+        """WebClient must be initialized with RateLimitErrorRetryHandler."""
+        from src.tools import slack_tools as st
+
+        with (
+            patch("src.tools.slack_tools._HAS_SLACK", True),
+            patch("src.tools.slack_tools.RateLimitErrorRetryHandler"),
+        ):
+            st._client = None  # Reset global state
+            st.configure_slack_tools({"bot_token": "xoxb-test-token"})
+
+            # Verify the module-level client was set (WebClient was called)
+            assert st._client is not None
+
+    def test_configure_slack_tools_retry_handler_max_retry_count(self) -> None:
+        """RateLimitErrorRetryHandler must be configured with max_retry_count=3."""
+        from src.tools import slack_tools as st
+
+        with (
+            patch("src.tools.slack_tools._HAS_SLACK", True),
+            patch("src.tools.slack_tools.RateLimitErrorRetryHandler") as mock_handler_cls,
+        ):
+            st._client = None  # Reset global state
+            st.configure_slack_tools({"bot_token": "xoxb-test-token"})
+
+            mock_handler_cls.assert_called_once_with(max_retry_count=3)
+
+    def test_configure_slack_tools_no_token_no_webclient(self) -> None:
+        """When no bot_token is configured, _client remains None."""
+        from src.tools import slack_tools as st
+
+        with patch("src.tools.slack_tools._HAS_SLACK", True):
+            st._client = None  # Reset global state
+            st.configure_slack_tools({"bot_token": ""})
+
+            assert st._client is None
+            st._client = None  # Leave in clean state

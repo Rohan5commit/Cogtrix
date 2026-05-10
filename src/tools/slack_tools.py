@@ -27,12 +27,16 @@ if TYPE_CHECKING:
 try:
     from slack_sdk import WebClient  # type: ignore[import-untyped,import-not-found]
     from slack_sdk.errors import SlackApiError  # type: ignore[import-untyped,import-not-found]
+    from slack_sdk.http_retry.builtin_handlers import (
+        RateLimitErrorRetryHandler,  # type: ignore[import-untyped,import-not-found]
+    )
 
     _HAS_SLACK = True
 except ImportError:  # pragma: no cover
     _HAS_SLACK = False
     WebClient = None  # type: ignore[misc,assignment]
     SlackApiError = Exception  # type: ignore[misc,assignment]
+    RateLimitErrorRetryHandler = None  # type: ignore[misc,assignment]
 
 log = logging.getLogger("cogtrix.tools.slack")
 
@@ -55,7 +59,12 @@ def configure_slack_tools(slack: dict[str, Any]) -> None:
 
     token = slack.get("bot_token", "")
     if token:
-        _client = WebClient(token=token)  # type: ignore[operator]
+        assert WebClient is not None
+        assert RateLimitErrorRetryHandler is not None
+        _client = WebClient(
+            token=token,
+            retry_handlers=[RateLimitErrorRetryHandler(max_retry_count=3)],
+        )  # type: ignore[operator]
     else:
         _client = None
 
