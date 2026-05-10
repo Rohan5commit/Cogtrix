@@ -241,8 +241,13 @@ class TestCommandSubstitutionBlocked:
         assert "blocked" in result.lower() or "substitution" in result.lower()
 
     def test_backtick_substitution_blocked(self) -> None:
-        """Backtick command substitution must be rejected."""
-        result = shell.execute_shell_command("echo `whoami`")
+        """Test that command substitution via backticks is blocked for security."""
+        result = shell.execute_shell_command("echo `echo test`")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
+    def test_process_substitution_blocked(self) -> None:
+        """Test that command substitution via <() (process substitution) is blocked."""
+        result = shell.execute_shell_command("cat <(echo test)")
         assert "blocked" in result.lower() or "substitution" in result.lower()
 
     def test_nested_dollar_paren_blocked(self) -> None:

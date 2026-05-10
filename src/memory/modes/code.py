@@ -333,13 +333,6 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
             summary = self._summary or ""
             summary_msg_idx = self._summary_msg_idx
 
-        # ── Tiered context assembly ──────────────────────────────────────
-        with self._hybrid_lock:
-            tier_ready = self._tier_cache_ready
-            tier_cache = self._tier_cache
-            summary = self._summary or ""
-            summary_msg_idx = self._summary_msg_idx
-
         if tier_ready and tier_cache is not None:
             from src.memory.tier_cache import assemble_from_tiers
 
@@ -436,14 +429,15 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
                 self._set_msg_ts(ai_msg)
                 self._messages.append(ai_msg)
 
-        # Layer-1a: accumulate tokens since last summary update (protected by _hybrid_lock in base)
+        # Layer-1a: accumulate tokens since last summary update (protected by _hybrid_lock)
         from src.memory.manager import _msg_tokens
 
-        self._tokens_since_summary += _msg_tokens(human_msg)
-        if agent_messages is not None:
-            self._tokens_since_summary += _msg_tokens(agent_messages[-1])
-        else:
-            self._tokens_since_summary += _msg_tokens(ai_msg)
+        with self._hybrid_lock:
+            self._tokens_since_summary += _msg_tokens(human_msg)
+            if agent_messages is not None:
+                self._tokens_since_summary += _msg_tokens(agent_messages[-1])
+            else:
+                self._tokens_since_summary += _msg_tokens(ai_msg)
         self._check_summary_token_ttl()
 
         # Incrementally summarize messages outside the sliding window
