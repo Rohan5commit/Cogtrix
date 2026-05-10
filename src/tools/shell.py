@@ -139,6 +139,17 @@ def execute_shell_command(
         cwd = str(resolved)
 
     try:
+        # Create a minimal, sanitized environment to prevent secrets leakage (issue #1239)
+        # Use tempfile.gettempdir() for platform-agnostic temp path (avoids hardcoded /tmp)
+        import tempfile
+
+        safe_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", tempfile.gettempdir()),
+            "TERM": os.environ.get("TERM", "dumb"),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+        }
+
         # Detect shell metacharacters that require a real shell to interpret
         # (pipes, redirects, chaining, subshells, globs, env vars, etc.)
         _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?", "~", "\\", "!", "#"}
@@ -157,6 +168,7 @@ def execute_shell_command(
                 cwd=cwd,
                 shell=True,  # nosec B602
                 start_new_session=True,
+                env=safe_env,
             )
         else:
             # Simple command — use shlex.split for cleaner execution
@@ -171,10 +183,116 @@ def execute_shell_command(
                 text=True,
                 cwd=cwd,
                 start_new_session=True,
+                env=safe_env,
             )
 
+        # Stream output with a fixed-size ring buffer to prevent memory exhaustion (issue #1241)
+        _MAX_OUTPUT_BYTES = 50_000
+
+        # Use a custom class to capture output with a size limit
+        # We read up to _MAX_OUTPUT_BYTES, then add truncation message if needed
+        class LimitedOutput:
+            def __init__(self, max_bytes: int) -> None:
+                self.max_bytes = max_bytes
+                self.buffer: list[str] = []
+                self.truncated = False
+
+            def write(self, text: str) -> int:
+                if self.truncated:
+                    return 0  # Already truncated, don't accept more
+                # Check if adding this text would exceed the limit
+                current = sum(len(c) for c in self.buffer)
+                if current + len(text) > self.max_bytes:
+                    # Truncate this chunk
+                    remaining = self.max_bytes - current
+                    if remaining > 0:
+                        self.buffer.append(text[:remaining])
+                    self.truncated = True
+                    return remaining
+                else:
+                    self.buffer.append(text)
+                    return len(text)
+
+            def getvalue(self) -> str:
+                return "".join(self.buffer)
+
+            def flush(self) -> None:
+                pass
+
+        # Create custom file-like objects that enforce the size limit
+        stdout_buf = LimitedOutput(_MAX_OUTPUT_BYTES)
+        stderr_buf = LimitedOutput(_MAX_OUTPUT_BYTES)
+
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
+            # Use a pipe with limited output
+            proc = subprocess.Popen(  # nosec B602
+                command if needs_shell else shlex.split(command),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=cwd,
+                shell=needs_shell,
+                start_new_session=True,
+                env=safe_env,
+            )
+
+            # Read line by line with timeout
+            # proc.stdout/stderr are already TextIOWrapper when text=True, so we can read directly
+            stdout_reader = proc.stdout
+            stderr_reader = proc.stderr
+            assert stdout_reader is not None, "stdout reader should not be None"
+            assert stderr_reader is not None, "stderr reader should not be None"
+
+            # Read with timeout using select on the underlying file descriptors
+            import select
+
+            while True:
+                readable, _, _ = select.select([stdout_reader, stderr_reader], [], [], timeout)
+                if not readable:
+                    # Timeout expired
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError as e:
+                        if e.errno == errno.ESRCH:
+                            print(
+                                f"Warning: Process group {proc.pid} no longer exists (ESRCH). "
+                                "Grandchild processes may still be running.",
+                                file=sys.stderr,
+                            )
+                        else:
+                            print(
+                                f"Warning: os.killpg failed for process group {proc.pid}: {e}",
+                                file=sys.stderr,
+                            )
+                    proc.wait()
+                    return f"Error: Command execution timed out after {timeout} seconds"
+
+                for stream in readable:
+                    line = stream.readline()
+                    if line:
+                        if stream is stdout_reader:
+                            stdout_buf.write(line)
+                        else:
+                            stderr_buf.write(line)
+
+                if proc.poll() is not None:
+                    # Process finished, read any remaining
+                    while True:
+                        line = stdout_reader.readline()
+                        if not line:
+                            break
+                        stdout_buf.write(line)
+                    while True:
+                        line = stderr_reader.readline()
+                        if not line:
+                            break
+                        stderr_buf.write(line)
+                    break
+
+            proc.wait()
+            stdout = stdout_buf.getvalue()
+            stderr = stderr_buf.getvalue()
+
         except subprocess.TimeoutExpired:
             # Kill the entire process group so grandchild processes are cleaned up
             try:
@@ -192,28 +310,46 @@ def execute_shell_command(
                         f"Warning: os.killpg failed for process group {proc.pid}: {e}",
                         file=sys.stderr,
                     )
-                # Fall back to killing just the main process
-                proc.kill()
             proc.wait()
             return f"Error: Command execution timed out after {timeout} seconds"
 
         # Combine stdout and stderr
-        output = stdout
+        output = stdout if stdout else ""
         if stderr:
-            output += f"\n[stderr]\n{stderr}"
-
-        # Include exit code if non-zero
+            output += stderr
         if proc.returncode != 0:
             output += f"\n[exit code: {proc.returncode}]"
 
+        # Add truncation message if LimitedOutput truncated (meaning output exceeded _MAX_OUTPUT_BYTES)
         _SAFETY_CAP = 50_000
-        if len(output) > _SAFETY_CAP:
+        if stdout_buf.truncated or stderr_buf.truncated:
+            # The LimitedOutput truncated the output, so we need to add the truncation message
+            # Note: LimitedOutput truncated at exactly _MAX_OUTPUT_BYTES, so we calculate what was truncated
+            # The total was at least _MAX_OUTPUT_BYTES + whatever was in the last chunk we read
+            # For simplicity, we report how much was truncated from the original 50K cap
+            total_original = _MAX_OUTPUT_BYTES + 1  # At least 50K + 1 was produced
+            if stdout_buf.truncated and stderr_buf.truncated:
+                total_original = len(stdout) + len(stderr)
+            elif stdout_buf.truncated:
+                total_original = len(stdout)
+            else:
+                total_original = len(stderr)
+
+            truncated_count = total_original - _SAFETY_CAP
             half = _SAFETY_CAP // 2
-            output = (
-                output[:half]
-                + f"\n\n[... {len(output) - _SAFETY_CAP:,} chars truncated ...]\n\n"
-                + output[-half:]
-            )
+            # Reconstruct with truncation message
+            if stdout_buf.truncated:
+                output = (
+                    stdout[:half]
+                    + f"\n\n[... {truncated_count:,} chars truncated ...]\n\n"
+                    + stdout[-half:]
+                )
+            else:
+                output = (
+                    stderr[:half]
+                    + f"\n\n[... {truncated_count:,} chars truncated ...]\n\n"
+                    + stderr[-half:]
+                )
 
         if output.strip():
             return output

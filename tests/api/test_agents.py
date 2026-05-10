@@ -182,15 +182,15 @@ class TestListAgentsResponse:
         data = response.json()["data"]
         assert len(data) > 0, "No agents registered"
         for agent in data:
-            assert "name" in agent
-            assert "description" in agent
-            assert "system_prompt" in agent
-            assert "tools_include" in agent
-            assert "tools_exclude" in agent
-            assert "model_alias" in agent
-            assert "memory_mode" in agent
-            assert "max_steps" in agent
-            assert "temperature" in agent
+            assert "name" in agent, f"Missing 'name' in agent: {agent}"
+            assert "description" in agent, f"Missing 'description' in agent: {agent}"
+            assert "system_prompt" in agent, f"Missing 'system_prompt' in agent: {agent}"
+            assert "tools_include" in agent, f"Missing 'tools_include' in agent: {agent}"
+            assert "tools_exclude" in agent, f"Missing 'tools_exclude' in agent: {agent}"
+            assert "model_alias" in agent, f"Missing 'model_alias' in agent: {agent}"
+            assert "memory_mode" in agent, f"Missing 'memory_mode' in agent: {agent}"
+            assert "max_steps" in agent, f"Missing 'max_steps' in agent: {agent}"
+            assert "temperature" in agent, f"Missing 'temperature' in agent: {agent}"
 
     def test_tools_are_lists(self, client):
         """tools_include and tools_exclude must be lists."""
@@ -202,8 +202,8 @@ class TestListAgentsResponse:
         data = response.json()["data"]
         assert len(data) > 0, "No agents registered"
         for agent in data:
-            assert isinstance(agent["tools_include"], list)
-            assert isinstance(agent["tools_exclude"], list)
+            assert isinstance(agent["tools_include"], list), f"tools_include not list: {agent}"
+            assert isinstance(agent["tools_exclude"], list), f"tools_exclude not list: {agent}"
 
     def test_max_steps_is_integer(self, client):
         """max_steps must be an integer."""
@@ -215,7 +215,7 @@ class TestListAgentsResponse:
         data = response.json()["data"]
         assert len(data) > 0, "No agents registered"
         for agent in data:
-            assert isinstance(agent["max_steps"], int)
+            assert isinstance(agent["max_steps"], int), f"max_steps not int: {agent}"
 
     def test_temperature_is_float(self, client):
         """temperature must be a float."""
@@ -227,7 +227,9 @@ class TestListAgentsResponse:
         data = response.json()["data"]
         assert len(data) > 0, "No agents registered"
         for agent in data:
-            assert isinstance(agent["temperature"], (int, float))
+            assert isinstance(
+                agent["temperature"], (int, float)
+            ), f"temperature not numeric: {agent}"
 
 
 class TestListAgentsContent:
@@ -288,7 +290,7 @@ class TestGetAgentAuth:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        assert data, "No agents registered — cannot test single-agent endpoint"
+        assert len(data) > 0, "No agents registered — cannot test single-agent endpoint"
         agent_name = data[0]["name"]
         response = client.get(
             f"/api/v1/agents/{agent_name}",
@@ -319,7 +321,7 @@ class TestGetAgentResponse:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        assert data, "No agents registered — cannot test single-agent endpoint"
+        assert len(data) > 0, "No agents registered — cannot test single-agent endpoint"
         agent_name = data[0]["name"]
 
         response = client.get(
@@ -339,7 +341,7 @@ class TestGetAgentResponse:
         )
         assert list_response.status_code == 200
         data = list_response.json()["data"]
-        assert data, "No agents registered — cannot test single-agent endpoint"
+        assert len(data) > 0, "No agents registered — cannot test single-agent endpoint"
         agent_name = data[0]["name"]
 
         response = client.get(
