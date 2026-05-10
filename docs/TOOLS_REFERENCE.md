@@ -1973,36 +1973,8 @@ cogtrix_slack_post_message(
 
 ---
 
-**Configuration:** Requires `services.slack.bot_token` in `.cogtrix.yaml`.
-
-**Parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `channel` | string | Yes | Slack channel ID (e.g., `C0123456789`) |
-| `text` | string | Yes | Message text (supports markdown) |
-| `blocks` | array | No | Optional block structure for rich messaging |
-
-**Example:**
-```python
-cogtrix_slack_post_message(
-    channel="C0123456789",
-    text="**Task Complete!**\n\nThe analysis is ready. See details in the report."
-)
-```
-
-**Returns:** Message timestamp and success status
-
----
-
 ## See Also
 
-- [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
-- [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
-- [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide
-- [RAG_GUIDE.md](RAG_GUIDE.md) — Knowledge base setup
-- [WHATSAPP_GUIDE.md](WHATSAPP_GUIDE.md) — WhatsApp assistant setup
-- [TELEGRAM_GUIDE.md](TELEGRAM_GUIDE.md) — Telegram assistant setup
 - [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
 - [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide

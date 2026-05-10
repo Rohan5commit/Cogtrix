@@ -144,7 +144,7 @@ src/
 │   │       ├── messages.py      # MessageRepository
 │   │       ├── tokens.py        # RefreshTokenRepository
 │   │       ├── api_keys.py      # ApiKeyRepository
-│   │       ├── organizations.py  # OrganizationRepository (multi-tenancy)
+│   │       ├── organization.py  # OrganizationRepository (multi-tenancy)
 │   │       ├── teams.py         # TeamRepository, TeamMembershipRepository
 │   │       ├── workspaces.py    # WorkspaceRepository
 │   │       ├── plans.py         # PlanRepository
@@ -415,7 +415,7 @@ User Input
 | `/spawn` | | Spawn sub-agent |
 | `/tasks` | | Task management |
 | `/undo` | | Undo last action |
-| `/viewport` | | Viewport management |
+| | | |
 
 ### 3. Orchestration Layer (`src/orchestration/`)
 
