@@ -68,7 +68,7 @@ models:
     provider: deepseek
     display_name: "DeepSeek V3"
     tier: B
-    smoke: true
+    smoke: false  # disabled from smoke 2026-05-10 — persistent empty-response flake on procurement_supplier_registration
     env_key: DEEPSEEK_API_KEY
     model_id: deepseek-chat
     openrouter_model_id: deepseek/deepseek-chat
