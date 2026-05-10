@@ -117,6 +117,11 @@ def execute_shell_command(
             "Error: Command substitution via $() is blocked for security. "
             "Use a safe alternative or split the command into separate steps."
         )
+    if "<(" in command:
+        return (
+            "Error: Command substitution via <() (process substitution) is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
     if "`" in command:
         return (
             "Error: Command substitution via backticks is blocked for security. "
