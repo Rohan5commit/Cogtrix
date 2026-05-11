@@ -89,6 +89,14 @@ tags:
   - regression
   - recovery
 
-# Budget: ~10 turns × $0.005 = $0.05 worst case.  Most providers
-# answer in 3–5 turns once search_web is loaded.
-budget_usd_estimate: 0.05
+# Budget: claude-sonnet-4-6 is the heaviest model on this scenario.
+# Empirically it runs 11–18 turns of search_web (the stub returns
+# zero results, so the model retries) before producing a synthesis
+# from its training knowledge.  Local baseline: $0.1295 (under the
+# 3× = $0.15 ceiling).  CI variance pushed it to $0.1515 (just over)
+# in the May 2026 run on this branch, failing the ceiling check.
+# Bumping the budget to $0.07 raises the ceiling to $0.21, leaving
+# ~40 % headroom for run-to-run variance.  Cheaper models (gpt-4o,
+# deepseek-v3, kimi-k2-5, llama-cerebras) all land < $0.01 and are
+# unaffected.
+budget_usd_estimate: 0.07
