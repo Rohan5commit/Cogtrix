@@ -270,7 +270,7 @@ class TestReadinessFull:
         )
         async_engine_mock.connect.return_value.__aexit__.return_value = None
 
-        with patch("src.api.db.engine.engine", new_callable=lambda: async_engine_mock):
+        with patch("src.api.db.engine._get_engine", return_value=async_engine_mock):
             r = client.get("/api/v1/health/ready-full")
             assert r.status_code == 503
 

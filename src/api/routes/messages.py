@@ -51,7 +51,8 @@ from src.api.auth import (
     validate_api_key,
     verify_session_owner,
 )
-from src.api.db.engine import AsyncSessionLocal, get_db
+from src.api.db import engine as _db
+from src.api.db.engine import get_db
 from src.api.db.models import Message
 from src.api.db.repositories.messages import MessageRepository
 from src.api.plan_enforcement import maybe_require_api_call_capacity
@@ -220,7 +221,7 @@ async def send_message(
             # Async path: launch background task, return 202 immediately.
             async def _run() -> None:
                 try:
-                    async with AsyncSessionLocal() as turn_db:
+                    async with _db.AsyncSessionLocal() as turn_db:
                         await run_message_turn(
                             session=sess,
                             text=body.content,
@@ -247,7 +248,7 @@ async def send_message(
     # Sync path: run the turn inline and return the assembled response.
     # run_message_turn acquires turn_lock internally; releasing it above is correct.
     try:
-        async with AsyncSessionLocal() as turn_db:
+        async with _db.AsyncSessionLocal() as turn_db:
             await run_message_turn(
                 session=sess,
                 text=body.content,
@@ -550,7 +551,7 @@ async def session_websocket(
         await websocket.close(code=4000, reason="Session registry unavailable")
         return
 
-    async with AsyncSessionLocal() as db:
+    async with _db.AsyncSessionLocal() as db:
         try:
             if raw_token.startswith("cgx_live_"):
                 current_user = await validate_api_key(raw_token, db)
@@ -690,7 +691,7 @@ async def session_websocket(
 
                     # Persist user message to DB.
                     try:
-                        async with AsyncSessionLocal() as db:
+                        async with _db.AsyncSessionLocal() as db:
                             msg_repo = MessageRepository(db)
                             await msg_repo.create(
                                 session_id=session_id,
@@ -729,7 +730,7 @@ async def session_websocket(
 
                     async def _run_turn(t: str = text, m: str = mode) -> None:
                         try:
-                            async with AsyncSessionLocal() as turn_db:
+                            async with _db.AsyncSessionLocal() as turn_db:
                                 await run_message_turn(
                                     session=sess,
                                     text=t,
@@ -786,7 +787,7 @@ async def session_websocket(
 
         # Auto-delete empty sessions (0 messages) on disconnect.
         try:
-            async with AsyncSessionLocal() as cleanup_db:
+            async with _db.AsyncSessionLocal() as cleanup_db:
                 from src.api.db.repositories.sessions import SessionRepository
 
                 msg_repo = MessageRepository(cleanup_db)
