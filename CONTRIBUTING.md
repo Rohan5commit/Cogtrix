@@ -83,7 +83,16 @@ Good places to start:
 
 ## Touching the Gate 2 Eval Framework?
 
-If your PR modifies `tests/evaluation/runner.py`, `tests/evaluation/stub_tool_registry.py`, `tests/evaluation/ci_gate2.py`, `tests/evaluation/models.yaml`, or any file under `tests/evaluation/scenarios/`, please follow the strict-schema canary policy: see [docs/testing/eval-canary.md](docs/testing/eval-canary.md).  In short — run the two canary models (`deepseek-v3` + `kimi-k2-5`) against the smoke matrix locally and paste the summary into the PR body.  It's a 3-minute, $0.05 check that catches the description-only-stubs class of regression before Gate 2 has to.
+If your PR modifies `tests/evaluation/runner.py`,
+`tests/evaluation/stub_tool_registry.py`,
+`tests/evaluation/ci_gate2.py`, `tests/evaluation/models.yaml`, or any
+file under `tests/evaluation/scenarios/`, please follow the
+strict-schema canary policy: see
+[docs/testing/eval-canary.md](docs/testing/eval-canary.md).
+In short — run the two canary models (`deepseek-v3` + `kimi-k2-5`)
+against the smoke matrix locally and paste the summary into the PR
+body.  It's a 3-minute, $0.05 check that catches the
+description-only-stubs class of regression before Gate 2 has to.
 
 ## Code of Conduct
 
