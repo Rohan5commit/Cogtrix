@@ -1,14 +1,47 @@
-# Software Developers team owns all source code.
-* @NorthlandPositronics/software-developers
+# Cogtrix CODEOWNERS — review-required matrix.
+#
+# Pattern matching: GitHub evaluates lines top-to-bottom, last match wins.
+# Broad rules sit at the top; more specific overrides at the bottom.
 
-# DevOps team owns all CI/CD and GitHub configuration.
-# This overrides the * rule above for .github/.
-.github/ @NorthlandPositronics/devops
+# ── Default: project owner ────────────────────────────────────────
+# Anything not matched by a more specific rule below requires the
+# owner's approval.  This locks down catch-all changes (new top-level
+# files, new directories) so they can't slip in unreviewed.
+*                @dmitrii-northlandpositronics
 
-# DevOps also owns the Gate 2 LLM evaluation tests.
-# This gates (continue-on-error: false) so changes need DevOps review.
+# ── Software developers ───────────────────────────────────────────
+# Paths the developer team can author and self-approve.
+docker/          @NorthlandPositronics/software-developers
+src/             @NorthlandPositronics/software-developers
+tests/           @NorthlandPositronics/software-developers
+docs/            @NorthlandPositronics/software-developers
+man/             @NorthlandPositronics/software-developers
+alembic/         @NorthlandPositronics/software-developers
+*.md             @NorthlandPositronics/software-developers
+.dockerignore    @NorthlandPositronics/software-developers
+.gitignore       @NorthlandPositronics/software-developers
+.python-version  @NorthlandPositronics/software-developers
+alembic.ini      @NorthlandPositronics/software-developers
+cogtrix.py       @NorthlandPositronics/software-developers
+pyproject.toml   @NorthlandPositronics/software-developers
+requirements.txt @NorthlandPositronics/software-developers
+uv.lock          @NorthlandPositronics/software-developers
+
+# ── DevOps ────────────────────────────────────────────────────────
+# CI/CD, GitHub configuration, deployment manifests, and the Gate 2
+# LLM eval tests (gating, continue-on-error: false — changes need
+# DevOps review).  These rules sit after the developer block so
+# overlap (e.g. helm/README.md vs *.md) resolves to DevOps.
+.github/         @NorthlandPositronics/devops
+deploy/          @NorthlandPositronics/devops
+helm/            @NorthlandPositronics/devops
 tests/evaluation/ @NorthlandPositronics/devops
 
-# Release-please updates this file automatically — no approval required.
-# This overrides the .github/ rule above for this specific file.
-.github/release/.release-please-manifest.json
+# ── Auto-updated files (no review required) ───────────────────────
+# Release-please writes this on each release run.  Listing the path
+# with no owner means PRs touching only this file need no review.
+.github/release/release-please-manifest.json
+
+# ── Legal text — only the project owner can approve changes ──────
+LICENSE          @dmitrii-northlandpositronics
+NOTICE           @dmitrii-northlandpositronics
