@@ -251,7 +251,12 @@ jobs:
         ))
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Bumped 20 → 25 when kimi-k2-5 was added as a 5th smoke model.
+    # Empirical baseline with the 5-model matrix: ~17–18 min for the
+    # eval itself plus ~1 min CI setup.  25 min leaves ~7 min headroom
+    # for one bad 240s-timeout retry on regression_recovery_synthesis
+    # (the longest scenario).  Re-evaluate if the matrix grows again.
+    timeout-minutes: 25
     # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
     # calling, recovery synthesis, content sanitisation) MUST be caught
     # before they reach users — see PR #1255 / the May 2026 user UX

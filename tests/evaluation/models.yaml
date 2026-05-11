@@ -101,15 +101,21 @@ models:
     output_price_per_1m: 1.00
 
   # ── Moonshot ───────────────────────────────────────────────────────────────
-  - id: kimi-k1-5
+  # Kimi K2.5 — second strict-schema canary alongside DeepSeek-V3 for the
+  # stub-tool registry.  Moonshot retired K1.5 from public offering;
+  # OpenRouter routes moonshotai/kimi-k2.5 at $0.40 / $1.98 per 1M tokens
+  # (262K context).  Smoke=true so Gate 2 evaluates it on every run.
+  - id: kimi-k2-5
     provider: openai_compatible
-    display_name: "Kimi K1.5"
-    tier: C
-    smoke: false
+    display_name: "Kimi K2.5"
+    tier: B
+    smoke: true
     env_key: MOONSHOT_API_KEY
-    model_id: moonshot-v1-32k
+    model_id: kimi-k2.5
     base_url: https://api.moonshot.cn/v1
-    openrouter_model_id: moonshot/moonshot-v1-32k
+    openrouter_model_id: moonshotai/kimi-k2.5
+    input_price_per_1m: 0.40
+    output_price_per_1m: 1.98
 
   # ── Google ─────────────────────────────────────────────────────────────────
   - id: gemini-2-5-pro
