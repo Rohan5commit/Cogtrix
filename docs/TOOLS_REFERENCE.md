@@ -211,7 +211,13 @@ Last 5 execution(s):
 
 ## File Operations
 
-All file tools enforce path safety: paths must resolve within the current working directory. Read-only tools (`read_file`, `list_directory`, `file_info`) also allow access to the application install directory — this matters in Docker containers where the working directory may differ from the install path (e.g., `-w /tmp` while the app lives at `/app`). Write tools are restricted to the working directory by default, but additional write directories can be allowed via `--allow-write-path`, `COGTRIX_ALLOWED_WRITE_PATHS`, or the `allowed_write_paths` config option (see [Configuration](CONFIGURATION.md#allowed-write-paths)).
+All file tools enforce path safety: paths must resolve within the current working directory.
+Read-only tools (`read_file`, `list_directory`, `file_info`) also allow access to the application
+install directory — this matters in Docker containers where the working directory may differ from
+the install path (e.g., `-w /tmp` while the app lives at `/app`). Write tools are restricted to the
+working directory by default, but additional write directories can be allowed via
+`--allow-write-path`, `COGTRIX_ALLOWED_WRITE_PATHS`, or the `allowed_write_paths` config option (see
+[Configuration](CONFIGURATION.md#allowed-write-paths)).
 
 ### read_file
 
@@ -699,7 +705,11 @@ Convert JSON to human-readable text.
 
 ## Search
 
-Cogtrix includes 11 search tools across 6 providers. All API-key-gated tools (search, weather, WhatsApp) are automatically hidden from the agent when not configured — they simply don't appear in the tool list. DuckDuckGo is always available (no API key, provides both `search_web` and `search_news`). Other providers are automatically enabled when their API key is configured, and hidden from the agent otherwise.
+Cogtrix includes 11 search tools across 6 providers. All API-key-gated tools (search, weather,
+WhatsApp) are automatically hidden from the agent when not configured — they simply don't appear in
+the tool list. DuckDuckGo is always available (no API key, provides both `search_web` and
+`search_news`). Other providers are automatically enabled when their API key is configured, and
+hidden from the agent otherwise.
 
 ### search_web
 

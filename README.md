@@ -255,9 +255,19 @@ Arrow keys, Home/End, and input history work out of the box (via `readline`).
 | **Reasoning** (3) | `deep_think`, `delegate_task`, `delegate_parallel` |
 | **Knowledge** (2) | `query_knowledge_base`, `save_to_knowledge_base` (RAG) |
 
-DuckDuckGo search works immediately with no setup. Premium search providers (Tavily, Exa, etc.) activate automatically when their API key is configured. WhatsApp messaging requires a [Waha](https://waha.devlike.pro/) container -- see the **[WhatsApp Guide](docs/WHATSAPP_GUIDE.md)**. Telegram requires a bot token from [@BotFather](https://t.me/BotFather) -- see the **[Telegram Guide](docs/TELEGRAM_GUIDE.md)**. See also [Search Providers](docs/CONFIGURATION.md#services-section) for details.
+DuckDuckGo search works immediately with no setup. Premium search providers (Tavily, Exa, etc.)
+activate automatically when their API key is configured. WhatsApp messaging requires a
+[Waha](https://waha.devlike.pro/) container -- see the **[WhatsApp Guide](docs/WHATSAPP_GUIDE.md)**.
+Telegram requires a bot token from [@BotFather](https://t.me/BotFather) -- see the **[Telegram
+Guide](docs/TELEGRAM_GUIDE.md)**. See also [Search
+Providers](docs/CONFIGURATION.md#services-section) for details.
 
-**On-demand tool loading:** At startup you'll see something like `Tools: [██████████░░] 41 on demand (3 unavailable)`. All tools start in an **on-demand pool** — the agent requests only the tools it needs for the current task via an internal `request_tools` meta-tool. This keeps the initial prompt lean and context usage efficient. Tools whose API keys are missing are marked as unavailable. You don't need to manage any of this — the agent handles it automatically. See [Tool Loading](docs/CONFIGURATION.md#tool-loading) for details.
+**On-demand tool loading:** At startup you'll see something like `Tools: [██████████░░] 41 on demand
+(3 unavailable)`. All tools start in an **on-demand pool** — the agent requests only the tools it
+needs for the current task via an internal `request_tools` meta-tool. This keeps the initial prompt
+lean and context usage efficient. Tools whose API keys are missing are marked as unavailable. You
+don't need to manage any of this — the agent handles it automatically. See [Tool
+Loading](docs/CONFIGURATION.md#tool-loading) for details.
 
 Full parameter reference: **[Tools Reference](docs/TOOLS_REFERENCE.md)**
 

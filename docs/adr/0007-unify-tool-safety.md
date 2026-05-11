@@ -33,7 +33,12 @@ Both concerns share the same conceptual boundary: "should this tool call be allo
 
 ### The core problem: the graph reaches back into the monolith
 
-`src/orchestration/graph.py` is a `src/` module. It does `import cogtrix as _cx` inside the `process_tools` closure at line 391 purely to call two functions that live in the top-level monolith: `_cx.create_safe_tool_wrapper` and `_cx._create_request_tools_tool`. This deferred import is a deliberate layering violation introduced to avoid a circular-import deadlock. The workaround keeps `cogtrix.py` as the authority over safety logic even though `src/orchestration/graph.py` is architecturally its superior.
+`src/orchestration/graph.py` is a `src/` module. It does `import cogtrix as _cx` inside the
+`process_tools` closure at line 391 purely to call two functions that live in the top-level
+monolith: `_cx.create_safe_tool_wrapper` and `_cx._create_request_tools_tool`. This deferred import
+is a deliberate layering violation introduced to avoid a circular-import deadlock. The workaround
+keeps `cogtrix.py` as the authority over safety logic even though `src/orchestration/graph.py` is
+architecturally its superior.
 
 Additionally, `create_safe_tool_wrapper` directly references:
 - `console` (Rich Console, module-level global in `cogtrix.py`)
@@ -287,13 +292,23 @@ The removal of `import cogtrix as _cx` from `src/orchestration/graph.py` elimina
 
 ### `ConfirmationUI` Protocol and `SessionState` as a type-only dependency
 
-`create_safe_tool_wrapper` currently accepts `session_state: SessionState | None`. This already works because `SessionState` is in `src/orchestration/session_state.py` which has no upward dependencies. The dependency direction `src/agent/safety.py -> src/orchestration/session_state.py` is unusual (an `agent` module depending on an `orchestration` module) but not circular. If future refactoring causes tension here, `SessionState` could be extracted to `src/orchestration/types.py` or an abstract base accepted via Protocol — but this is out of scope for this ADR.
+`create_safe_tool_wrapper` currently accepts `session_state: SessionState | None`. This already
+works because `SessionState` is in `src/orchestration/session_state.py` which has no upward
+dependencies. The dependency direction `src/agent/safety.py -> src/orchestration/session_state.py`
+is unusual (an `agent` module depending on an `orchestration` module) but not circular. If future
+refactoring causes tension here, `SessionState` could be extracted to `src/orchestration/types.py`
+or an abstract base accepted via Protocol — but this is out of scope for this ADR.
 
 ### Behavioral changes
 
 None intended. The refactoring is a mechanical extraction. The only observable difference:
 
-- `src/orchestration/graph.py` calls to `create_safe_tool_wrapper` will pass `ui=None`. This is correct behavior: the graph's `process_tools` node wraps tools that are activated on-demand during a running agent turn. Those tools do NOT get an interactive confirmation at wrap-time — the confirmation happens at the point of invocation, and the tool was already wrapped at startup (where the `ui` was provided). The `ui=None` calls in `graph.py` are for the structural `StructuredTool` wrapping only; they do not produce confirmation prompts.
+- `src/orchestration/graph.py` calls to `create_safe_tool_wrapper` will pass `ui=None`. This is
+correct behavior: the graph's `process_tools` node wraps tools that are activated on-demand during a
+running agent turn. Those tools do NOT get an interactive confirmation at wrap-time — the
+confirmation happens at the point of invocation, and the tool was already wrapped at startup (where
+the `ui` was provided). The `ui=None` calls in `graph.py` are for the structural `StructuredTool`
+wrapping only; they do not produce confirmation prompts.
 
 ### Test breakage
 
@@ -302,7 +317,11 @@ None intended. The refactoring is a mechanical extraction. The only observable d
 
 ### `_create_request_tools_tool` residual dependency
 
-After Step 4, `src/orchestration/graph.py` still uses `_cx._create_request_tools_tool` (line 639). This is a separate responsibility (tool catalog management, not safety). A follow-up task should migrate this function to `src/orchestration/graph.py` or `src/tools/configure.py`, at which point the `import cogtrix as _cx` can be deleted entirely. This ADR does not address that migration — it is blocked only on this residual function.
+After Step 4, `src/orchestration/graph.py` still uses `_cx._create_request_tools_tool` (line 639).
+This is a separate responsibility (tool catalog management, not safety). A follow-up task should
+migrate this function to `src/orchestration/graph.py` or `src/tools/configure.py`, at which point
+the `import cogtrix as _cx` can be deleted entirely. This ADR does not address that migration — it
+is blocked only on this residual function.
 
 ---
 
@@ -359,4 +378,8 @@ Rejected: Confirmation logic is a cross-cutting concern used both at startup (wr
 
 Unifies all "should this tool call proceed" logic in one module.
 
-Rejected: `ToolCallGuard` is an automated security scanner that operates without human input. It uses regex patterns and heuristics specific to the assistant threat model. Merging it with the interactive human-confirmation flow would violate single-responsibility and make both features harder to test and configure independently. The existing `tool_call_guard` callback pattern in `build_agent_graph` is a clean integration point that requires no change.
+Rejected: `ToolCallGuard` is an automated security scanner that operates without human input. It
+uses regex patterns and heuristics specific to the assistant threat model. Merging it with the
+interactive human-confirmation flow would violate single-responsibility and make both features
+harder to test and configure independently. The existing `tool_call_guard` callback pattern in
+`build_agent_graph` is a clean integration point that requires no change.

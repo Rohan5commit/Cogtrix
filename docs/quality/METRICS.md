@@ -341,4 +341,3 @@ Run summary: {
 | Version | Date | Changes |
 |---------|------|---------|
 | 1.0 | 2026-04-28 | Initial specification — 8 Tier 1 metrics, 4 Tier 2 metrics |
-

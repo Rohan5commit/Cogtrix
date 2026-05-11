@@ -1,3 +1,7 @@
+<!-- markdownlint-disable-file MD041 -->
+<!-- GitHub renders PR templates inline as the PR body; a leading H1 in
+     the template would appear as a duplicate title in every PR.  By
+     convention, GitHub PR templates start at H2. -->
 ## Summary
 
 <!-- What does this PR do? Why is it needed? 1-3 bullet points. -->
