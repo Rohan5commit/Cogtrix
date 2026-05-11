@@ -7,14 +7,27 @@ Tests cover:
 - Message REST endpoints (POST, GET, DELETE)
 - WebSocket basic lifecycle (connect, receive, ping/pong)
 
-All tests use an in-memory SQLite database so they never touch the real DB.
+Database isolation:
+- Test-fixture engines use ``:memory:`` SQLite with ``StaticPool`` so the
+  single shared connection sees consistent state across the test.
+- The FastAPI app under test reads ``COGTRIX_DB_URL`` (set below) and
+  builds its own engine in ``src.api.db.engine``.  That engine uses the
+  default async connection pool (not ``StaticPool``), so a true
+  ``:memory:`` URL would put each pooled connection on its own throwaway
+  database and lose state between requests.  A unique temp file under
+  ``tempfile.gettempdir()`` is the closest we can get to in-memory
+  semantics for the app engine while keeping cross-connection state.
+  The file is removed via ``atexit`` so repeat runs don't accumulate
+  state and the repo root stays clean.
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
+import tempfile
 import threading
 import uuid
 from collections.abc import AsyncGenerator
@@ -39,9 +52,27 @@ from sqlalchemy.pool import StaticPool
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
 os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-# Force a module-specific DB file so concurrent pytest sessions don't share state.
-# os.environ.setdefault would be a NO-OP if another test module already set the key.
-os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_phase3.db"
+
+# Module-specific DB file under $TMPDIR.  Concurrent pytest sessions get
+# distinct files via PID, and the repo root is never polluted.  See the
+# module docstring for why ``:memory:`` is unavailable here.
+# ``os.environ.setdefault`` would be a NO-OP if another test module
+# already set the key, so we set unconditionally.
+_TEST_DB_PATH = os.path.join(
+    tempfile.gettempdir(),
+    f"cogtrix-test-api-phase3-{os.getpid()}.db",
+)
+os.environ["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{_TEST_DB_PATH}"
+
+
+def _cleanup_test_db() -> None:
+    try:
+        os.unlink(_TEST_DB_PATH)
+    except FileNotFoundError:
+        pass
+
+
+atexit.register(_cleanup_test_db)
 
 # ---------------------------------------------------------------------------
 # Imports after env setup
