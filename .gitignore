@@ -87,6 +87,11 @@ settings/
 # accidental ``git add``.
 scripts/
 
+# ── Local scratch dir ────────────────────────────────────────────
+# .tmp/ accumulates stale logs and ad-hoc test data during local
+# development.  Always local, never tracked.
+.tmp/
+
 # ── Docker build artifacts ───────────────────────────────────────
 docker-buildx-bake.hcl
 

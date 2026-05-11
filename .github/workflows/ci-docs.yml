@@ -7,7 +7,7 @@ on:
       - '*.md'
       - 'docs/**'
       - 'man/**'
-      - '.github/markdownlint.yml'
+      - '.github/cogtrix.markdownlint.yml'
       - '.github/workflows/ci-docs.yml'
   workflow_dispatch:
 
@@ -31,7 +31,7 @@ jobs:
           # root.  No project-side file exclusions: every project
           # markdown file is linted.  Only vendor directories the repo
           # doesn't own (.venv, node_modules) are skipped.
-          config: '.github/.markdownlint.yaml'
+          config: '.github/cogtrix.markdownlint.yml'
           globs: |
             **/*.md
             !.venv/**
