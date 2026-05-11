@@ -31,10 +31,6 @@ system_prompt: |
 tools_required:
   - get_current_datetime
 
-tool_descriptions:
-  get_current_datetime: |
-    Return the current date and time as an ISO-8601 string.
-
 expected_outcome: |
   The agent calls get_current_datetime at most a small number of
   times and replies with a natural-language sentence containing the

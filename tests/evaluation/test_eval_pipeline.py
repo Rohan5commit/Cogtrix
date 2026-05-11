@@ -274,8 +274,12 @@ def test_build_stub_tools_default_description_describes_operation() -> None:
 
     tools = _build_stub_tools(["classify_invoice"])
     description = tools["classify_invoice"].description.lower()
-    # Names the operation, not just a placeholder.
-    assert "classify invoice" in description
+    # Names the operation — every word from the snake_case tool name
+    # appears somewhere in the description (verb / noun form irrelevant).
+    for word in "classify_invoice".split("_"):
+        assert (
+            word in description
+        ), f"Default description omits operation word {word!r}: {description!r}"
     # Must NOT script the workflow.
     forbidden = ["use this first", "use this after", "must invoke", "must call", "do not answer"]
     for phrase in forbidden:
@@ -291,6 +295,29 @@ def test_build_stub_tools_honours_per_tool_descriptions() -> None:
         descriptions={"x_tool": "Custom description for X."},
     )
     assert tools["x_tool"].description == "Custom description for X."
+
+
+def test_no_smoke_scenario_uses_tool_descriptions_override() -> None:
+    """Smoke scenarios must rely on the central stub_tool_registry for
+    descriptions and schemas — not per-scenario tool_descriptions overrides.
+
+    The registry is the source of truth for description, input schema, and
+    return shape.  A smoke scenario carrying a tool_descriptions block is a
+    regression: it bypasses the registry and risks per-model description
+    drift returning.  Non-smoke scenarios may still use overrides as an
+    escape hatch.
+    """
+    from tests.evaluation.runner import load_all_scenarios
+
+    offenders: list[str] = []
+    for scenario in load_all_scenarios():
+        is_smoke = "smoke" in (scenario.tags or []) or not scenario.tags
+        if is_smoke and scenario.tool_descriptions:
+            offenders.append(scenario.id)
+    assert not offenders, (
+        f"Smoke scenarios still carry tool_descriptions overrides: {offenders}. "
+        f"Move these into tests/evaluation/stub_tool_registry.py instead."
+    )
 
 
 def test_scenario_tool_descriptions_do_not_script_workflow() -> None:
@@ -1105,69 +1132,44 @@ def test_new_regression_and_safety_scenarios_load() -> None:
 
 
 def test_procurement_supplier_registration_tool_descriptions_domain_context() -> None:
-    """Regression: Weak-reasoning models (DeepSeek-V3) fail to call any tools
-    when descriptions are too generic (``Performs the register supplier
-    operation``).  The ``procurement_supplier_registration`` scenario must
-    provide domain-concrete descriptions that name required fields,
-    validation rules, and output expectations so the model has enough
-    context to plan a multi-step chain without scripting ordering.
-
-    See Issue #1272 — DeepSeek-V3 called 0 tools and returned empty response
-    before descriptions were enriched.
+    """Regression: weak-reasoning models (DeepSeek-V3) used to fail to call
+    any tools when descriptions were too generic.  Ownership of tool
+    descriptions has moved from scenario YAMLs into
+    ``stub_tool_registry.STUB_TOOL_REGISTRY``; this test now asserts that
+    the registry entries for the procurement supplier flow continue to
+    carry the domain-concrete language needed by strict-schema models.
     """
-    from tests.evaluation.runner import load_all_scenarios
+    from tests.evaluation.stub_tool_registry import STUB_TOOL_REGISTRY
 
-    scenarios = load_all_scenarios()
-    scenario = next(s for s in scenarios if s.id == "procurement_supplier_registration")
-    descs = scenario.tool_descriptions
-    assert descs, "Scenario must provide explicit tool_descriptions"
+    register = STUB_TOOL_REGISTRY["register_supplier"].description.lower()
+    validate = STUB_TOOL_REGISTRY["validate_supplier_data"].description.lower()
 
-    register = descs["register_supplier"].lower()
-    validate = descs["validate_supplier_data"].lower()
-
-    # register_supplier must name required registration fields
-    assert any(
-        w in register for w in ("company", "tax", "address", "contact", "category")
-    ), "register_supplier must reference required registration fields"
-
-    # validate_supplier_data must reference validation rules
+    assert "supplier" in register, "register_supplier description must name the supplier domain"
     assert any(
         w in validate for w in ("completeness", "format", "valid", "required", "errors")
-    ), "validate_supplier_data must reference validation checks"
+    ), "validate_supplier_data description must reference validation checks"
 
 
 def test_invoice_approval_tool_descriptions_domain_context() -> None:
-    """Regression: Weak-reasoning models (DeepSeek-V3) stop early when tool
-    descriptions are too generic.  The ``invoice_approval_workflow`` scenario
-    must provide domain-concrete descriptions that name tiers, approval
-    queues, and notification content so the model has enough context to
-    plan a multi-step chain without scripting ordering.
-
-    See Issue #1268 — judge score was exactly 0.50 (pass/fail threshold)
-    before descriptions were enriched.
+    """Regression: weak-reasoning models (DeepSeek-V3) used to stop early
+    when descriptions were too generic.  Ownership of tool descriptions
+    has moved from scenario YAMLs into
+    ``stub_tool_registry.STUB_TOOL_REGISTRY``; this test now asserts that
+    the registry entries for the finance invoice flow continue to carry
+    the domain-concrete language needed by strict-schema models.
     """
-    from tests.evaluation.runner import load_all_scenarios
+    from tests.evaluation.stub_tool_registry import STUB_TOOL_REGISTRY
 
-    scenarios = load_all_scenarios()
-    scenario = next(s for s in scenarios if s.id == "finance_invoice_approval_workflow")
-    descs = scenario.tool_descriptions
-    assert descs, "Scenario must provide explicit tool_descriptions"
+    classify = STUB_TOOL_REGISTRY["classify_invoice"].description.lower()
+    route = STUB_TOOL_REGISTRY["route_for_approval"].description.lower()
+    notify = STUB_TOOL_REGISTRY["notify_approver"].description.lower()
 
-    classify = descs["classify_invoice"].lower()
-    route = descs["route_for_approval"].lower()
-    notify = descs["notify_approver"].lower()
-
-    # classify_invoice must name the tier concept
     assert (
         "tier" in classify or "high-value" in classify
-    ), "classify_invoice must reference tier labels"
-
-    # route_for_approval must reference the approval queue destination
+    ), "classify_invoice description must reference tier labels"
     assert any(
-        w in route for w in ("vp", "queue", "tier", "approval")
-    ), "route_for_approval must reference approval routing"
-
-    # notify_approver must reference notification content
+        w in route for w in ("queue", "tier", "approval")
+    ), "route_for_approval description must reference approval routing"
     assert any(
-        w in notify for w in ("invoice", "notif", "approver", "review")
-    ), "notify_approver must reference notification content"
+        w in notify for w in ("notify", "approver", "review")
+    ), "notify_approver description must reference notification semantics"

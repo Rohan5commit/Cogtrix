@@ -570,3 +570,39 @@ def test_test_job_depends_on_gate2() -> None:
         "the unit suite is skipped when Gate 2 fails.  See PR #1277 / the "
         "May 2026 silent merge for why parallel execution was abandoned."
     )
+
+
+def test_run_gate2_smoke_default_emit_flushes_each_line() -> None:
+    """``run_gate2_smoke`` must emit each ``[gate2] ...`` line with
+    ``flush=True`` so progress is visible when stdout is block-buffered
+    (nohup, CI log redirection, ``run_in_background``).  Without this,
+    a multi-minute Gate 2 run looks like a hang until completion — a
+    pattern we burned engineer time on diagnosing as a runner deadlock.
+
+    Verifies the *default* emit is wired through ``flush=True``.  Users
+    overriding ``emit=`` are responsible for their own flushing.
+    """
+    from functools import partial
+
+    from tests.evaluation.ci_gate2 import _flushing_print, run_gate2_smoke
+
+    # _flushing_print is the wrapper exposed by the module; it must be a
+    # callable that, when invoked, ends up flushing the underlying stream.
+    assert callable(_flushing_print)
+    # Detect: it is partial(print, flush=True) — keyword captured by partial.
+    assert isinstance(_flushing_print, partial)
+    assert _flushing_print.func is print
+    assert _flushing_print.keywords.get("flush") is True, (
+        "Default emit must be wired with flush=True so per-scenario "
+        "progress is visible in block-buffered stdout contexts."
+    )
+
+    # Belt-and-braces: the function's default emit parameter must be the
+    # flushing wrapper, not the raw print builtin.
+    import inspect
+
+    sig = inspect.signature(run_gate2_smoke)
+    default_emit = sig.parameters["emit"].default
+    assert (
+        default_emit is _flushing_print
+    ), "run_gate2_smoke.emit default has drifted away from _flushing_print"

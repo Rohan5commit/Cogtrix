@@ -8,8 +8,10 @@ does not change the pass/fail gate yet.
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import asdict
+from functools import partial
 from typing import Any
 
 from tests.evaluation.runner import (
@@ -224,11 +226,14 @@ def _try_run_with_key(
     return result
 
 
+_flushing_print: Callable[..., None] = partial(print, flush=True)
+
+
 def run_gate2_smoke(
     scenarios: list[EvalScenario] | None = None,
     models: list[ModelConfig] | None = None,
     judge_model: str = _DEFAULT_JUDGE_MODEL,
-    emit: Callable[[str], None] = print,
+    emit: Callable[[str], None] = _flushing_print,
 ) -> int:
     """Run the Gate 2 smoke subset, trying API keys in priority order.
 
@@ -327,7 +332,20 @@ def run_gate2_smoke(
 
 
 def main() -> int:
-    """CLI entry point for the Gate 2 CI smoke runner."""
+    """CLI entry point for the Gate 2 CI smoke runner.
+
+    Forces line-buffered stdout so per-scenario progress is visible when the
+    runner is invoked via nohup, CI log redirection, or any context where
+    Python defaults to block-buffered output.  Without this every
+    ``[gate2] ...`` line stays buffered until the whole run finishes,
+    making a multi-minute run look like a hang.  ``_flushing_print``
+    (the default ``emit``) flushes every individual line as a belt-and-
+    braces backup when ``reconfigure`` is unavailable.
+    """
+    try:
+        sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        pass
     return run_gate2_smoke()
 
 

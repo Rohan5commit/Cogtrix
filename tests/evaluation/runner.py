@@ -413,17 +413,31 @@ def run_scenario(
 
         # Enforce per-scenario timeout to prevent hung LLM calls from
         # exhausting the CI job budget (see issue #1124).
+        #
+        # Bug fix: the previous ``with ThreadPoolExecutor(...) as executor:``
+        # pattern hung at __exit__ when graph.invoke ran past the timeout,
+        # because the context manager's shutdown defaults to ``wait=True``
+        # and Python threads cannot be force-killed.  An LLM stuck in a long
+        # provider-side request would block the surrounding ci_gate2 loop
+        # from emitting any per-scenario result.  We now manage the executor
+        # explicitly and call ``shutdown(wait=False)`` on the timeout path,
+        # matching the abandon-hung-thread pattern in compression.py
+        # introduced by PR #1154.
         timeout = getattr(scenario, "timeout_seconds", 120)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(
-                graph.invoke,
-                {"messages": [HumanMessage(content=scenario.user_prompt)]},
-                config={"recursion_limit": scenario.max_turns * 5},
-            )
-            try:
-                result = future.result(timeout=timeout)
-            except FutureTimeoutError:
-                raise TimeoutError(f"Scenario {scenario.id} timed out after {timeout}s") from None
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(
+            graph.invoke,
+            {"messages": [HumanMessage(content=scenario.user_prompt)]},
+            config={"recursion_limit": scenario.max_turns * 5},
+        )
+        try:
+            result = future.result(timeout=timeout)
+        except FutureTimeoutError:
+            future.cancel()
+            executor.shutdown(wait=False)
+            raise TimeoutError(f"Scenario {scenario.id} timed out after {timeout}s") from None
+        else:
+            executor.shutdown(wait=True)
         messages = result.get("messages", [])
 
     except Exception as exc:
@@ -641,13 +655,13 @@ def _build_stub_tools(
     tool_names: list[str],
     descriptions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Build lightweight stub StructuredTools for CI smoke runs.
+    """Build StructuredTools for CI smoke runs.
 
     Args:
         tool_names: tool names referenced by the scenario.
         descriptions: optional per-tool description override populated from
-            ``EvalScenario.tool_descriptions``.  Falls back to a minimal
-            default when the scenario doesn't supply one.
+            ``EvalScenario.tool_descriptions``.  Overrides the registry's
+            description but never overrides the schema or return shape.
 
     Description policy — important for test integrity:
         Tool descriptions must describe WHAT the tool does, not WHEN or
@@ -659,33 +673,66 @@ def _build_stub_tools(
         do not script the agent's behaviour.  Stubs follow the same
         policy.
 
-    The default below is the minimum that lets a conservative tool-
-    caller recognise the tool as a real, callable function.  Scenarios
-    that need richer per-tool semantics provide them via the YAML
-    ``tool_descriptions`` field, written in the same descriptive style.
+    Schema policy — ratified with the C1-C7 guardrails in
+    ``stub_tool_registry.py``:
+        Tools listed in ``STUB_TOOL_REGISTRY`` get per-tool typed pydantic
+        schemas (minimal-required, generously-optional, ``extra="forbid"``)
+        and structured return values that echo provided inputs plus a
+        ``status`` field and synthetic id.  Tools not in the registry fall
+        back to a generic ``query: str`` stub for backward compatibility
+        with non-smoke scenarios that haven't been migrated yet.
     """
+
+    import json
 
     from langchain_core.tools import StructuredTool
     from pydantic import BaseModel
 
+    from tests.evaluation.stub_tool_registry import STUB_TOOL_REGISTRY
+
     descriptions = descriptions or {}
     tools: dict[str, Any] = {}
     for name in tool_names:
+        spec = STUB_TOOL_REGISTRY.get(name)
+        if spec is not None:
+            description = descriptions.get(name, spec.description)
+            schema_cls = spec.input_schema
+            return_template = spec.return_template
+
+            def _make_fn(_schema_cls: type[BaseModel], _return_template, _name: str):
+                def _fn(**kwargs: Any) -> str:
+                    inst = _schema_cls(**kwargs)
+                    return json.dumps(_return_template(inst))
+
+                _fn.__name__ = _name
+                return _fn
+
+            stub = StructuredTool.from_function(
+                func=_make_fn(schema_cls, return_template, name),
+                name=name,
+                description=description,
+                args_schema=schema_cls,
+            )
+            tools[name] = stub
+            continue
+
+        # Fallback: tool not in registry — preserve original generic stub
+        # so non-smoke scenarios referencing un-registered tools still work.
         humanized = name.replace("_", " ")
         description = descriptions.get(name, f"Performs the {humanized} operation.")
 
-        class _Input(BaseModel):
+        class _GenericInput(BaseModel):
             query: str = ""
 
-        def _fn(query: str = "", _name: str = name) -> str:
+        def _generic_fn(query: str = "", _name: str = name) -> str:
             return f"[stub result for {_name}: {query}]"
 
-        _fn.__name__ = name
+        _generic_fn.__name__ = name
         stub = StructuredTool.from_function(
-            func=_fn,
+            func=_generic_fn,
             name=name,
             description=description,
-            args_schema=_Input,
+            args_schema=_GenericInput,
         )
         tools[name] = stub
     return tools

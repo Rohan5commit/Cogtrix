@@ -130,6 +130,12 @@ class TestDockerBuild:
 @pytest.mark.timeout(30)
 class TestDockerDataDirectories:
     def test_data_directory_tree_exists(self, docker_image: str) -> None:
+        # The Dockerfile creates the runtime data tree at /data (see
+        # docker/Dockerfile: ``COGTRIX_DATA_DIR=/data``, ``mkdir -p /data/...``,
+        # ``VOLUME /data``).  Commit dca9e30 updated the expected list to
+        # reference /data/* but left the find argument pointing at the old
+        # /app/data path, producing empty output and a self-defeating
+        # assertion.  The find target is aligned with the actual layout.
         r = subprocess.run(
             [
                 "docker",
@@ -138,7 +144,7 @@ class TestDockerDataDirectories:
                 "--entrypoint",
                 "find",
                 docker_image,
-                "/app/data",
+                "/data",
                 "-type",
                 "d",
             ],
