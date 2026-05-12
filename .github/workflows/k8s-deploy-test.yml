@@ -132,29 +132,34 @@ jobs:
             exit 1
           fi
 
-          # Test 2: Register a user and obtain a JWT token
+          # Test 2: Register a user and obtain a JWT token.
+          # RegisterRequest requires ``email``; ``role`` is no longer
+          # accepted (the first registered user is auto-elected admin).
           echo "Registering smoke-test user..."
           REGISTER=$(curl -s -X POST "${API_URL}/api/v1/auth/register" \
             -H "Content-Type: application/json" \
-            -d '{"username":"smoke-user","password":"Smoke1234!","role":"user"}')
+            -d '{"username":"smoke-user","email":"smoke@example.com","password":"Smoke1234!"}')
           echo "Register response: $REGISTER"
 
+          # Login endpoint is /auth/login (not /auth/token); body is JSON
+          # (not form-urlencoded); token is wrapped in APIResponse → ``.data``.
           echo "Obtaining JWT token..."
-          TOKEN=$(curl -s -X POST "${API_URL}/api/v1/auth/token" \
-            -H "Content-Type: application/x-www-form-urlencoded" \
-            -d "username=smoke-user&password=Smoke1234!" | jq -r '.access_token')
+          TOKEN=$(curl -s -X POST "${API_URL}/api/v1/auth/login" \
+            -H "Content-Type: application/json" \
+            -d '{"username":"smoke-user","password":"Smoke1234!"}' | jq -r '.data.access_token')
           if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
             echo "::error::Failed to obtain JWT token"
             exit 1
           fi
           echo "Token obtained"
 
-          # Test 3: Create a session (requires auth)
+          # Test 3: Create a session (requires auth).  Response is
+          # APIResponse[SessionOut]; the ID is at ``.data.id``.
           echo "Testing session creation..."
           SESSION_ID=$(curl -s -X POST "${API_URL}/api/v1/sessions" \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer ${TOKEN}" \
-            -d '{"name":"smoke-test-session"}' | jq -r '.session_id')
+            -d '{"name":"smoke-test-session"}' | jq -r '.data.id')
           if [ -z "$SESSION_ID" ] || [ "$SESSION_ID" = "null" ]; then
             echo "::error::Failed to create session"
             exit 1
