@@ -65,6 +65,68 @@ def test_consecutive_test_clients_work() -> None:
             )
 
 
+def test_data_does_not_leak_between_test_clients() -> None:
+    """Each ``TestClient`` cycle must see a fresh in-memory database.
+
+    Regression for the parent-package-attribute drift bug
+    (commit 4620f9e): when the lifespan resolved the engine module via
+    ``import src.api.db.engine`` instead of ``sys.modules``, a prior
+    re-import test (``test_api_db_url_resolution``) could leave the
+    parent package's ``engine`` attribute pointing at an orphaned
+    module.  Startup then created tables on that orphan while
+    ``get_db`` (bound at package import time) queried the original
+    module's engine, breaking data isolation between TestClient
+    cycles.
+
+    This test asserts the user-facing guarantee: data uploaded inside
+    one ``with TestClient(...)`` block must NOT appear in a fresh
+    ``with TestClient(...)`` block immediately afterwards.  Sufficient
+    to catch any future regression where the lifespan engine reset
+    silently skips, the wrong engine is used, or ``:memory:`` SQLite
+    is shared across clients.
+    """
+    import uuid
+    from pathlib import Path
+    from unittest.mock import AsyncMock, patch
+
+    from src.api.auth import create_access_token
+
+    admin_token = create_access_token(user_id=str(uuid.uuid4()), role="admin")
+
+    # ── Cycle 1: upload a document ─────────────────────────────────────
+    app_1 = create_app()
+    with TestClient(app_1, raise_server_exceptions=True) as client_1:
+        with (
+            patch(
+                "src.api.routes.rag.ingest_document_task",
+                new=AsyncMock(return_value=None),
+            ),
+            patch("src.api.routes.rag._get_uploads_dir", return_value=Path("/tmp")),
+            patch("src.api.tasks.rag._get_uploads_dir", return_value=Path("/tmp")),
+        ):
+            upload = client_1.post(
+                "/api/v1/rag/documents",
+                files={"file": ("leak-probe.txt", b"x", "text/plain")},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            assert upload.status_code == 202, upload.text
+
+    # ── Cycle 2: brand-new TestClient, list must be empty ──────────────
+    app_2 = create_app()
+    admin_token_2 = create_access_token(user_id=str(uuid.uuid4()), role="admin")
+    with TestClient(app_2, raise_server_exceptions=True) as client_2:
+        resp = client_2.get(
+            "/api/v1/rag/documents",
+            headers={"Authorization": f"Bearer {admin_token_2}"},
+        )
+        assert resp.status_code == 200, resp.text
+        page = resp.json()["data"]
+        assert page["items"] == [], (
+            "data leaked across TestClient cycles — engine cache was not "
+            f"reset on lifespan shutdown.  Got: {page['items']}"
+        )
+
+
 def test_no_event_loop_closed_warning_across_clients() -> None:
     """Three consecutive TestClient cycles must not leak
     ``PytestUnhandledThreadExceptionWarning`` or ``RuntimeError: Event
