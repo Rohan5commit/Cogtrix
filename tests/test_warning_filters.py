@@ -16,7 +16,9 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-_PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_PYPROJECT = _REPO_ROOT / "pyproject.toml"
+_CONFTEST = _REPO_ROOT / "tests" / "conftest.py"
 
 
 def test_langchain_warning_filter_configured() -> None:
@@ -27,4 +29,25 @@ def test_langchain_warning_filter_configured() -> None:
         "pyproject.toml [tool.pytest.ini_options].filterwarnings must include "
         "an ``ignore:The default value of `allowed_objects` will change`` "
         "entry — matching the runtime filter in src/_bootstrap.py."
+    )
+
+
+def test_conftest_imports_bootstrap() -> None:
+    """``tests/conftest.py`` must import ``src._bootstrap`` at module level.
+
+    The pyproject.toml ``filterwarnings`` config only catches warnings
+    emitted inside test function bodies — warnings raised at module
+    import / collection time (which is when langgraph triggers the
+    PendingDeprecationWarning) bypass it.  The runtime filter from
+    ``src._bootstrap`` is what actually suppresses the warning during
+    collection, so conftest.py must force-import it before any other
+    ``src.*`` import.
+    """
+    text = _CONFTEST.read_text(encoding="utf-8")
+    assert "import src._bootstrap" in text, (
+        "tests/conftest.py must ``import src._bootstrap`` at module "
+        "level (before any other src.* import) to suppress the "
+        "langgraph LangChainPendingDeprecationWarning at collection "
+        "time.  pyproject.toml's filterwarnings only catches warnings "
+        "during test execution, not at import time."
     )
