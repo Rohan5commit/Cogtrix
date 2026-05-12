@@ -71,7 +71,7 @@ jobs:
 
       - name: Helm render validation
         run: |
-          helm template cogtrix ./helm/cogtrix --values ./helm/cogtrix/values.yaml
+          helm template cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml
 
       # ── Deploy to kind cluster ──
       - name: Deploy with Helm
@@ -112,7 +112,7 @@ jobs:
         run: |
           # Resolve service endpoint (kind uses NodePort, not LoadBalancer)
           NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
-          SERVICE_PORT=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.spec.ports[0].nodePort}')
+          SERVICE_PORT=$(kubectl get service cogtrix-test --namespace=cogtrix-test -o jsonpath='{.spec.ports[0].nodePort}')
           API_URL="http://${NODE_IP}:${SERVICE_PORT}"
           echo "API URL: $API_URL"
 
@@ -132,29 +132,59 @@ jobs:
             exit 1
           fi
 
-          # Test 2: Register a user and obtain a JWT token
+          # Test 2: Register a user and obtain a JWT token.  RegisterRequest
+          # requires ``email``; ``role`` is no longer accepted (server-side
+          # auto-elects admin for the first user).
+          #
+          # We capture HTTP status and body separately so a non-2xx response
+          # surfaces loudly with full context (status + body + pod logs)
+          # instead of cascading silently into the login call below.  Locally
+          # this smoke flow works against the same image; the verbosity is
+          # to debug environment differences that only show up under kind.
           echo "Registering smoke-test user..."
-          REGISTER=$(curl -s -X POST "${API_URL}/api/v1/auth/register" \
+          REG_BODY=$(mktemp)
+          REG_STATUS=$(curl -s -o "$REG_BODY" -w "%{http_code}" \
+            -X POST "${API_URL}/api/v1/auth/register" \
             -H "Content-Type: application/json" \
-            -d '{"username":"smoke-user","password":"Smoke1234!","role":"user"}')
-          echo "Register response: $REGISTER"
+            -d '{"username":"smoke-user","email":"smoke@example.com","password":"Smoke1234!"}')
+          echo "Register HTTP $REG_STATUS"
+          echo "Register body: $(cat "$REG_BODY")"
+          if [ "$REG_STATUS" != "201" ] && [ "$REG_STATUS" != "200" ]; then
+            echo "::error::Register returned HTTP $REG_STATUS"
+            kubectl logs --namespace=cogtrix-test deployment/cogtrix-test --tail=200 || true
+            exit 1
+          fi
 
+          # Login endpoint is /auth/login (not /auth/token); body is JSON;
+          # token is wrapped in APIResponse → ``.data.access_token``.
           echo "Obtaining JWT token..."
-          TOKEN=$(curl -s -X POST "${API_URL}/api/v1/auth/token" \
-            -H "Content-Type: application/x-www-form-urlencoded" \
-            -d "username=smoke-user&password=Smoke1234!" | jq -r '.access_token')
+          LOGIN_BODY=$(mktemp)
+          LOGIN_STATUS=$(curl -s -o "$LOGIN_BODY" -w "%{http_code}" \
+            -X POST "${API_URL}/api/v1/auth/login" \
+            -H "Content-Type: application/json" \
+            -d '{"username":"smoke-user","password":"Smoke1234!"}')
+          echo "Login HTTP $LOGIN_STATUS"
+          echo "Login body: $(cat "$LOGIN_BODY")"
+          TOKEN=$(jq -r '.data.access_token' < "$LOGIN_BODY")
           if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-            echo "::error::Failed to obtain JWT token"
+            echo "::error::Failed to obtain JWT token (HTTP $LOGIN_STATUS)"
+            kubectl logs --namespace=cogtrix-test deployment/cogtrix-test --tail=200 || true
             exit 1
           fi
           echo "Token obtained"
 
-          # Test 3: Create a session (requires auth)
+          # Test 3: Create a session (requires auth).  Response is
+          # APIResponse[SessionOut]; the ID is at ``.data.id``.
           echo "Testing session creation..."
-          SESSION_ID=$(curl -s -X POST "${API_URL}/api/v1/sessions" \
+          SESS_BODY=$(mktemp)
+          SESS_STATUS=$(curl -s -o "$SESS_BODY" -w "%{http_code}" \
+            -X POST "${API_URL}/api/v1/sessions" \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer ${TOKEN}" \
-            -d '{"name":"smoke-test-session"}' | jq -r '.session_id')
+            -d '{"name":"smoke-test-session"}')
+          echo "Session HTTP $SESS_STATUS"
+          echo "Session body: $(cat "$SESS_BODY")"
+          SESSION_ID=$(jq -r '.data.id' < "$SESS_BODY")
           if [ -z "$SESSION_ID" ] || [ "$SESSION_ID" = "null" ]; then
             echo "::error::Failed to create session"
             exit 1
@@ -178,11 +208,11 @@ jobs:
       - name: Rollout test
         run: |
           # Trigger a rollout by patching a label (no image change needed)
-          kubectl patch deployment/cogtrix --namespace=cogtrix-test \
+          kubectl patch deployment/cogtrix-test --namespace=cogtrix-test \
             -p '{"spec":{"template":{"metadata":{"labels":{"test-patch":"smoke-test"}}}}}'
 
           # Wait for the rollout to complete — rollout status exits 0 on success
-          kubectl rollout status deployment/cogtrix --namespace=cogtrix-test --timeout=180s
+          kubectl rollout status deployment/cogtrix-test --namespace=cogtrix-test --timeout=180s
           echo "Rollout test passed"
 
       # ── Cleanup ──
@@ -233,4 +263,4 @@ jobs:
 
       - name: Helm render validation
         run: |
-          helm template cogtrix ./helm/cogtrix --values ./helm/cogtrix/values.yaml
+          helm template cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml
