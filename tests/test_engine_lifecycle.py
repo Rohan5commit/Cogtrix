@@ -35,6 +35,28 @@ import src.api.db.engine as db_engine_mod  # noqa: E402
 from src.api.app import create_app  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _isolate_engine_cache():
+    """Reset the module-level engine cache before AND after every test.
+
+    The cache is intentionally global (singleton engine per process),
+    which means an earlier test that imports / builds an engine and
+    does not drive a full lifespan shutdown leaves ``_engine`` set
+    when this file's tests run.  That pollution would make the
+    post-lifespan reset assertions impossible to interpret — the
+    assertion would have to distinguish ``the lifespan didn't reset``
+    from ``a later test built a new engine after the reset``.
+
+    Resetting the cache around each test scopes the assertion strictly
+    to the lifespan we drive inside the test body.
+    """
+    db_engine_mod._engine = None
+    db_engine_mod._session_factory = None
+    yield
+    db_engine_mod._engine = None
+    db_engine_mod._session_factory = None
+
+
 def _drive_one_lifespan() -> None:
     """Start and stop a single TestClient, exercising the full lifespan."""
     app = create_app()
