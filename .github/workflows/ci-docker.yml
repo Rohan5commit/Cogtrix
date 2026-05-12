@@ -100,22 +100,25 @@ jobs:
 
       - name: Smoke test — auth + session
         run: |
-          # Register
+          # Register.  RegisterRequest requires ``email``; ``role`` is no longer
+          # accepted (the first registered user is auto-elected admin server-side).
           curl -sf -X POST http://localhost:8000/api/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"username":"smoke","password":"Smoke1234!","role":"user"}' > /dev/null
+            -d '{"username":"smoke","email":"smoke@example.com","password":"Smoke1234!"}' > /dev/null
 
-          # Login
-          TOKEN=$(curl -sf -X POST http://localhost:8000/api/v1/auth/token \
-            -H "Content-Type: application/x-www-form-urlencoded" \
-            -d "username=smoke&password=Smoke1234!" | jq -r '.access_token')
+          # Login.  Endpoint is /auth/login (not /auth/token); body is JSON
+          # (not form-urlencoded); token is wrapped in APIResponse → ``.data``.
+          TOKEN=$(curl -sf -X POST http://localhost:8000/api/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"username":"smoke","password":"Smoke1234!"}' | jq -r '.data.access_token')
           [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ] && { echo "::error::Auth failed"; exit 1; }
 
-          # Create session
+          # Create session.  Response is APIResponse[SessionOut]; the ID is at
+          # ``.data.id`` (not ``.session_id``).
           SESSION=$(curl -sf -X POST http://localhost:8000/api/v1/sessions \
             -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
-            -d '{"name":"smoke"}' | jq -r '.session_id')
+            -d '{"name":"smoke"}' | jq -r '.data.id')
           [ -z "$SESSION" ] || [ "$SESSION" = "null" ] && { echo "::error::Session creation failed"; exit 1; }
           echo "API smoke test passed (session: $SESSION)"
 
