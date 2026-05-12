@@ -590,14 +590,32 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as exc:
             log.warning("Error stopping MCP manager: %s", exc)
 
-    # Dispose the async engine connection pool
-    try:
-        from src.api.db.engine import engine as _engine
+    # Dispose the async engine connection pool (only if it was built), then
+    # reset the lazy-engine cache so the next lifespan starts with a fresh
+    # engine bound to its own event loop.  Without the reset, consecutive
+    # ``with TestClient(...)`` blocks reuse the disposed engine whose aiosqlite
+    # worker threads are tied to the previous event loop — any pending
+    # callbacks then hit a closed loop and produce
+    # ``PytestUnhandledThreadExceptionWarning: RuntimeError: Event loop is
+    # closed``.  Accessing via the private ``_engine`` attribute (not the
+    # ``engine`` lazy property) avoids building the engine here just to
+    # immediately dispose it in the no-op case.
+    import asyncio as _asyncio
 
-        await _engine.dispose()
-        log.info("Database engine disposed")
-    except Exception as exc:
-        log.warning("Error disposing DB engine: %s", exc)
+    import src.api.db.engine as _db_engine_mod
+
+    if _db_engine_mod._engine is not None:
+        try:
+            await _db_engine_mod._engine.dispose()
+            # One event-loop tick after dispose gives in-flight aiosqlite
+            # thread callbacks a chance to complete before the loop closes.
+            await _asyncio.sleep(0)
+            log.info("Database engine disposed")
+        except Exception as exc:
+            log.warning("Error disposing DB engine: %s", exc)
+        finally:
+            _db_engine_mod._engine = None
+            _db_engine_mod._session_factory = None
 
     log.info("Cogtrix API shutdown complete")
 

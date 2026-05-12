@@ -158,13 +158,9 @@ class TestReadiness:
 
     def test_readiness_503_when_not_ready(self, client, app):
         """When database is unreachable, readiness should return 503."""
-        # Override the engine with a broken connection string
         from unittest.mock import patch
 
         import src.api.routes.health as health_mod
-
-        async def _bad_connect(*a, **kw):
-            raise Exception("simulated DB failure")
 
         with patch.object(health_mod, "engine", None, create=True):
             r = client.get("/api/v1/health/ready")
@@ -258,19 +254,19 @@ class TestReadinessFull:
 
     def test_ready_full_db_failure(self, client, app):
         """When database is unreachable, ready-full should return 503."""
-        # Patch the sqlalchemy async engine at the import point inside the function
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock, MagicMock, patch
 
-        async def _bad_connect(*a, **kw):
-            raise Exception("simulated DB failure")
-
-        async_engine_mock = AsyncMock()
-        async_engine_mock.connect.return_value.__aenter__.side_effect = Exception(
-            "simulated DB failure"
+        # MagicMock (not AsyncMock) for the engine so that engine.connect()
+        # returns a MagicMock context manager directly, not a coroutine.
+        # Using AsyncMock here causes connect() to return a coroutine which
+        # async with cannot enter, producing a "coroutine never awaited" warning.
+        engine_mock = MagicMock()
+        engine_mock.connect.return_value.__aenter__ = AsyncMock(
+            side_effect=Exception("simulated DB failure")
         )
-        async_engine_mock.connect.return_value.__aexit__.return_value = None
+        engine_mock.connect.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("src.api.db.engine._get_engine", return_value=async_engine_mock):
+        with patch("src.api.db.engine._get_engine", return_value=engine_mock):
             r = client.get("/api/v1/health/ready-full")
             assert r.status_code == 503
 

@@ -84,12 +84,14 @@ def _make_engine():
 def engine():
     """Yield a fresh in-memory SQLite engine with tables created.
 
-    Uses sync_engine.dispose() for teardown to ensure the underlying
-    aiosqlite worker threads receive the close signal regardless of which
-    asyncio event loop owns the connections.  The async dispose path
-    (asyncio.run(eng.dispose())) creates a *new* event loop and cannot
-    signal threads that were started in the TestClient's anyio portal,
-    causing those threads to hang in tx.get() during teardown.
+    Uses ``asyncio.run(eng.dispose())`` for teardown.  This creates a new
+    event loop for the dispose, which is different from the TestClient's
+    anyio portal loop.  aiosqlite threads that were started on the portal
+    loop will try to post their results to that (now-closed) loop if any
+    operation is still in-flight at teardown, which can produce a
+    PytestUnhandledThreadExceptionWarning.  This is a known aiosqlite /
+    asyncio lifecycle limitation — see GitHub issue #1368 for the tracking
+    ticket and a description of what a proper fix would require.
     """
     from src.api.db.engine import Base
 
