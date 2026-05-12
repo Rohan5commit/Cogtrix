@@ -21,6 +21,17 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+# Force-import the engine module so its module-level ``_db_url`` capture (a
+# side-effect-free ``os.environ.get`` at import time) snapshots
+# COGTRIX_DB_URL while it is still ``:memory:``, BEFORE any test_*.py
+# module is collected.  Otherwise a test file collected first that
+# hard-overrides COGTRIX_DB_URL at module load (e.g.
+# ``tests/test_api_phase3.py:65``) would let the global engine bind to a
+# file-backed URL — defeating per-test isolation for any code path that
+# bypasses the ``get_db`` dependency override (e.g. ``_api_client()`` in
+# test_api_phase5.py and test_api_rag_config_system.py).
+import src.api.db.engine  # noqa: F401, E402
+
 # ── Session-scoped environment ──────────────────────────────────────────────
 
 

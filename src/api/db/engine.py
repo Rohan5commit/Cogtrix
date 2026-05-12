@@ -41,10 +41,18 @@ from sqlalchemy.orm import DeclarativeBase
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Lazy state — resolved on first attribute access via __getattr__ below.
+# Lazy state — engine and session factory resolved on first attribute access
+# via __getattr__ below.  The DB URL is special: ``COGTRIX_DB_URL`` is
+# captured AT MODULE IMPORT TIME (cheap read of os.environ — no filesystem
+# access), matching pre-refactor behavior.  Tests rely on that early capture
+# so the engine binds to :memory: (set by tests/conftest.py before any test
+# module is imported) instead of capturing a file-backed URL that a
+# later-collected test module overrides (e.g. tests/test_api_phase3.py).
+# Only the config-file fallback path (when no env var is set) is deferred —
+# it's the only branch that actually performs filesystem I/O.
 # ---------------------------------------------------------------------------
 
-_db_url: str | None = None
+_db_url: str | None = os.environ.get("COGTRIX_DB_URL") or None
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
@@ -70,9 +78,10 @@ def _resolve_default_db_url() -> str:
 
 
 def _get_db_url() -> str:
+    """Return the resolved DB URL, computing the config-file fallback lazily."""
     global _db_url
     if _db_url is None:
-        _db_url = os.environ.get("COGTRIX_DB_URL") or _resolve_default_db_url()
+        _db_url = _resolve_default_db_url()
     return _db_url
 
 
