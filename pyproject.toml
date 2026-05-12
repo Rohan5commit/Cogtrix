@@ -188,6 +188,17 @@ exclude = ["src/api", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 30
+# Mirrors the runtime suppression in ``src/_bootstrap.py`` for the
+# upstream gap where langgraph 1.1.3 imports JsonPlusSerializer, which
+# constructs a langchain_core 1.3.3 Reviver() without an explicit
+# ``allowed_objects=``, triggering LangChainPendingDeprecationWarning
+# at import time.  pytest never imports ``_bootstrap`` (it has no
+# conftest hook), so its filter does not apply during test collection
+# — this entry is the test-process equivalent.  Remove once langgraph
+# passes ``allowed_objects='core'``.
+filterwarnings = [
+    "ignore:The default value of `allowed_objects` will change",
+]
 markers = [
     "agent_workflow: integration tests that require live LLM endpoints",
     "benchmark: concurrency and performance benchmarks (no live LLM required)",
