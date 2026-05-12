@@ -49,6 +49,7 @@ class CallModelContext:
     max_context_tokens: int | None
     context_max_messages: int
     context_max_tokens: int
+    model_max_tokens: int | None
     compression_llm: Any
     memory_manager: Any | None
     checkpoint_store: Any | None
@@ -82,6 +83,124 @@ class CallModelContext:
     all_tool_results_substanceless: Callable[[list[Any]], bool]
 
 
+# finish_reason values that definitively indicate the LLM was cut off by
+# the token limit.  Providers differ: OpenAI uses "length", Anthropic uses
+# "max_tokens", Azure OpenAI follows OpenAI.
+_TRUNCATED_FINISH_REASONS: frozenset[str] = frozenset({"length", "max_tokens"})
+
+# Minimum aggregate tool-call argument size (chars) to apply the heuristic
+# truncation check.  Below this, even exact-boundary completion_tokens is
+# unlikely to represent a truncated large write.
+_TRUNCATION_HEURISTIC_MIN_ARG_CHARS = 1_000
+
+# Well-known provider token-cap boundaries.  If completion_tokens lands
+# exactly on one of these AND the total tool-call args are large, we treat
+# the response as heuristically truncated.  Covers providers such as
+# qwen3-coder via OpenRouter/spark that always report finish_reason=
+# "tool_calls" regardless of whether the output was cut at the limit.
+_COMMON_TOKEN_CAPS: frozenset[int] = frozenset({512, 1024, 2048, 4096, 8192, 16384, 32768})
+
+
+def _guard_truncated_tool_calls(
+    response: Any,
+    model_max_tokens: int | None,
+    log: Any,
+) -> Any:
+    """Replace truncated tool-call responses with an instructive error message.
+
+    When the LLM hits its output-token limit mid-generation the tool-call
+    arguments can be silently truncated.  A ``write_file`` call with a
+    truncated ``content`` argument will overwrite a good file with an
+    incomplete fragment — exactly the failure mode seen in the May 2026
+    stock-data session (see investigation in bugfix/101-failed-logic).
+
+    Two detection tiers:
+
+    1. **Definitive** — ``finish_reason`` is an explicit truncation signal
+       (``"length"`` for OpenAI/Azure, ``"max_tokens"`` for Anthropic).
+       Always intercept.
+
+    2. **Heuristic** — ``finish_reason`` is ``"tool_calls"`` but
+       ``completion_tokens`` lands exactly on a known provider cap *and*
+       the combined tool-call argument payload is large (≥ 1 KB).  Covers
+       providers such as qwen3-coder via spark/OpenRouter that always report
+       ``finish_reason="tool_calls"`` even when output was cut at the limit.
+
+    In both cases the tool calls are stripped from the response and replaced
+    with a plain-text message instructing the agent to retry with smaller
+    content.
+    """
+    try:
+        from langchain_core.messages import AIMessage as _AIMessage
+
+        if not isinstance(response, _AIMessage):
+            return response
+
+        tool_calls = getattr(response, "tool_calls", None)
+        if not tool_calls:
+            return response
+
+        meta = getattr(response, "response_metadata", None) or {}
+        finish_reason = (
+            meta.get("finish_reason")
+            or meta.get("stop_reason")
+            or meta.get("finish_reason_details", {}).get("reason", "")
+            or ""
+        )
+
+        # --- tier 1: definitive ---
+        truncated = finish_reason.lower() in _TRUNCATED_FINISH_REASONS
+
+        # --- tier 2: heuristic ---
+        if not truncated:
+            usage = meta.get("token_usage") or {}
+            completion_tokens = usage.get("completion_tokens", 0) or 0
+            if not completion_tokens:
+                # Some providers expose via usage_metadata on the message
+                um = getattr(response, "usage_metadata", None) or {}
+                completion_tokens = um.get("output_tokens", 0) or 0
+
+            # Check against explicitly configured model max (if available)
+            if model_max_tokens and completion_tokens >= model_max_tokens:
+                truncated = True
+            elif completion_tokens in _COMMON_TOKEN_CAPS:
+                # Only flag heuristically when the tool-call payload is large
+                # enough that a truncation would be consequential.
+                total_arg_chars = sum(
+                    len(str(v)) for tc in tool_calls for v in (tc.get("args") or {}).values()
+                )
+                if total_arg_chars >= _TRUNCATION_HEURISTIC_MIN_ARG_CHARS:
+                    truncated = True
+
+        if not truncated:
+            return response
+
+        tool_names = ", ".join(tc.get("name", "?") for tc in tool_calls)
+        log.warning(
+            "Tool call arguments truncated at token limit "
+            "(finish_reason=%r, tool_calls=[%s]). "
+            "Suppressing execution to prevent partial/corrupt data.",
+            finish_reason,
+            tool_names,
+        )
+
+        return _AIMessage(
+            content=(
+                "⚠️ Token limit reached mid-generation — the tool call arguments "
+                f"for [{tool_names}] may be incomplete and were NOT executed.\n\n"
+                "To continue:\n"
+                "• Break large file writes into multiple smaller append_file calls "
+                "(one function or section at a time).\n"
+                "• For write_file, keep each call under ~300 lines of content.\n"
+                "• Retry the intended operation with reduced content per call."
+            ),
+            id=getattr(response, "id", None),
+            response_metadata=meta,
+        )
+    except Exception:  # noqa: BLE001 — guard must never crash the agent turn
+        return response
+
+
 def build_call_model_node(
     context: CallModelContext,
 ) -> Callable[[CogtrixState, RunnableConfig], dict]:
@@ -103,6 +222,7 @@ def build_call_model_node(
         _max_context_tokens = context.max_context_tokens
         _context_max_messages = context.context_max_messages
         _context_max_tokens = context.context_max_tokens
+        _model_max_tokens = context.model_max_tokens
         compression_llm = context.compression_llm
         memory_manager = context.memory_manager
         _checkpoint_store = context.checkpoint_store
@@ -562,6 +682,7 @@ def build_call_model_node(
             from src.orchestration.phases import normalize_native_tool_calls
 
             response = normalize_native_tool_calls(response)
+            response = _guard_truncated_tool_calls(response, _model_max_tokens, _graph_log)
 
             if is_trace():
                 _graph_log.debug(

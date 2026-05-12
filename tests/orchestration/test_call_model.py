@@ -958,3 +958,184 @@ class TestCallModelUtilityFunctions:
             model = "claude-3"
 
         assert _infer_llm_model_name(MockLLM2()) == "claude-3"
+
+
+class TestGuardTruncatedToolCalls:
+    """Tests for _guard_truncated_tool_calls — prevents partial writes from
+    truncated tool-call arguments caused by the LLM hitting its token limit.
+
+    Root cause (May 2026 session bugfix/101-failed-logic): qwen3-coder via
+    the spark provider hit max_tokens=4096 while generating write_file args,
+    producing a truncated file content string.  The tool reported success and
+    the agent overwrote a 16 KB file with a 4 KB fragment, destroying all
+    helper functions.  The model then hallucinated the file was complete.
+    """
+
+    def setup_method(self):
+        from src.orchestration.nodes.call_model import _guard_truncated_tool_calls
+
+        self.guard = _guard_truncated_tool_calls
+        self.log = MagicMock()
+
+    def _ai_msg(self, tool_calls, finish_reason="tool_calls", completion_tokens=100):
+        return AIMessage(
+            content="",
+            tool_calls=tool_calls,
+            response_metadata={
+                "finish_reason": finish_reason,
+                "token_usage": {"completion_tokens": completion_tokens},
+            },
+        )
+
+    # --- definitive detection (finish_reason) ---
+
+    def test_blocks_on_finish_reason_length(self):
+        """finish_reason='length' (OpenAI/Azure) → always intercept."""
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"path": "/tmp/x.py", "content": "x" * 2000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="length",
+            completion_tokens=4096,
+        )
+        result = self.guard(msg, None, self.log)
+        assert not result.tool_calls
+        assert "NOT executed" in result.content
+        self.log.warning.assert_called_once()
+
+    def test_blocks_on_finish_reason_max_tokens(self):
+        """finish_reason='max_tokens' (Anthropic) → always intercept."""
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"content": "x" * 3000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="max_tokens",
+            completion_tokens=8192,
+        )
+        result = self.guard(msg, None, self.log)
+        assert not result.tool_calls
+
+    # --- heuristic detection (provider-specific caps) ---
+
+    def test_blocks_heuristic_exact_cap_large_args(self):
+        """completion_tokens at a known cap boundary + large args → intercept.
+
+        Reproduces the exact qwen3-coder/spark failure: finish_reason=
+        'tool_calls' but completion_tokens=4096 and a write_file with
+        ~16 KB of Python content.
+        """
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"path": "/tmp/enhanced.py", "content": "x" * 12000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="tool_calls",
+            completion_tokens=4096,  # exact boundary seen in the failing session
+        )
+        result = self.guard(msg, None, self.log)
+        assert not result.tool_calls
+        assert "write_file" in result.content
+        self.log.warning.assert_called_once()
+
+    def test_no_block_heuristic_small_args_at_cap(self):
+        """completion_tokens at cap but small args → do NOT intercept.
+
+        A short write_file (e.g. adding 5 lines) that coincidentally
+        generates exactly 4096 tokens should not be blocked.
+        """
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"path": "/tmp/x.py", "content": "print('hi')"},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="tool_calls",
+            completion_tokens=4096,
+        )
+        result = self.guard(msg, None, self.log)
+        # Small payload — heuristic should not fire
+        assert result.tool_calls  # NOT blocked
+        self.log.warning.assert_not_called()
+
+    def test_no_block_normal_response(self):
+        """Normal tool call (not at any limit) → pass through unchanged."""
+        msg = self._ai_msg(
+            [{"name": "read_file", "args": {"path": "/tmp/x.py"}, "id": "1", "type": "tool_call"}],
+            finish_reason="tool_calls",
+            completion_tokens=250,
+        )
+        result = self.guard(msg, None, self.log)
+        assert result.tool_calls
+        self.log.warning.assert_not_called()
+
+    def test_blocks_configured_max_tokens(self):
+        """When model_max_tokens is set, use it as the exact limit."""
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"content": "x" * 5000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="tool_calls",
+            completion_tokens=2048,
+        )
+        result = self.guard(msg, model_max_tokens=2048, log=self.log)
+        assert not result.tool_calls
+
+    def test_non_aimessage_returned_unchanged(self):
+        """Non-AIMessage inputs are passed through without modification."""
+        from langchain_core.messages import HumanMessage
+
+        msg = HumanMessage(content="hello")
+        result = self.guard(msg, None, self.log)
+        assert result is msg
+
+    def test_no_tool_calls_returned_unchanged(self):
+        """Plain text AIMessage (no tool calls) is not affected."""
+        msg = AIMessage(content="Here is my response.")
+        result = self.guard(msg, None, self.log)
+        assert result is msg
+
+    def test_error_message_names_blocked_tools(self):
+        """Error message must name the specific tool calls that were blocked."""
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"content": "x" * 8000},
+                    "id": "1",
+                    "type": "tool_call",
+                },
+                {
+                    "name": "append_file",
+                    "args": {"content": "y" * 4000},
+                    "id": "2",
+                    "type": "tool_call",
+                },
+            ],
+            finish_reason="length",
+            completion_tokens=4096,
+        )
+        result = self.guard(msg, None, self.log)
+        assert "write_file" in result.content
+        assert "append_file" in result.content

@@ -1934,6 +1934,7 @@ def build_agent_graph(
             max_context_tokens=max_context_tokens,
             context_max_messages=_context_max_messages,
             context_max_tokens=_context_max_tokens,
+            model_max_tokens=getattr(llm, "max_tokens", None),
             compression_llm=compression_llm,
             memory_manager=memory_manager,
             checkpoint_store=_checkpoint_store,
