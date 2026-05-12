@@ -20,6 +20,7 @@ from src.orchestration.nodes.recovery import (
 )
 from src.orchestration.phases import (
     _extract_checkpoint_findings,
+    extract_deepseek_bang_function_calls,
     extract_deepseek_native_tool_calls,
     normalize_native_tool_calls,
     strip_foreign_tool_call_xml,
@@ -506,3 +507,68 @@ class TestNormalizeNativeToolCalls:
         msg = HumanMessage(content="hi")
         result = normalize_native_tool_calls(msg)
         assert result is msg
+
+
+class TestExtractDeepseekBangFunctionCalls:
+    """Regression tests for the !function_call{...} format.
+
+    DeepSeek-V3 via OpenRouter can produce this second native format in
+    multi-turn conversations after the first structured tool call has been
+    processed — the model reverts to plain-text encoding for subsequent turns.
+
+    CI failure (May 2026, PR #1369): finance_invoice_approval_workflow with
+    deepseek-v3 called classify_invoice as a proper tool call, then emitted
+    route_for_approval and notify_approver as:
+        !function_call{"call":"route_for_approval","arguments":{...}}
+    The calls were treated as prose and never executed (tools=1, not 3).
+    """
+
+    def test_extracts_single_bang_call(self):
+        content = '!function_call{"call":"route_for_approval","arguments":{"invoice_id":"INV-001","approver_role":"VP","amount":12500}}'
+        calls, cleaned = extract_deepseek_bang_function_calls(content)
+        assert len(calls) == 1
+        assert calls[0]["name"] == "route_for_approval"
+        assert calls[0]["args"]["invoice_id"] == "INV-001"
+        assert calls[0]["args"]["approver_role"] == "VP"
+        assert calls[0]["type"] == "tool_call"
+        assert "!function_call" not in cleaned
+
+    def test_exact_ci_failure_payload(self):
+        """Reproduces the exact response seen in the May 2026 Gate 2 failure."""
+        content = '!function_call{"call":"route_for_approval","arguments":{"invoice_id":"INV-2026-0428","approver_role":"VP","amount":12500,"supplier":"Acme Supplies"}}'
+        calls, cleaned = extract_deepseek_bang_function_calls(content)
+        assert len(calls) == 1
+        c = calls[0]
+        assert c["name"] == "route_for_approval"
+        assert c["args"]["invoice_id"] == "INV-2026-0428"
+        assert c["args"]["approver_role"] == "VP"
+        assert c["args"]["amount"] == 12500
+        assert c["args"]["supplier"] == "Acme Supplies"
+        assert cleaned == ""
+
+    def test_no_bang_format_returns_unchanged(self):
+        content = "Just a regular reply with no tool calls."
+        calls, cleaned = extract_deepseek_bang_function_calls(content)
+        assert calls == []
+        assert cleaned == content
+
+    def test_normalize_native_tool_calls_handles_bang_format(self):
+        """normalize_native_tool_calls must extract !function_call tokens."""
+        content = '!function_call{"call":"notify_approver","arguments":{"approver":"VP Jones","invoice_id":"INV-001"}}'
+        msg = AIMessage(content=content)
+        result = normalize_native_tool_calls(msg)
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0]["name"] == "notify_approver"
+        assert result.tool_calls[0]["args"]["approver"] == "VP Jones"
+        assert "!function_call" not in result.content
+
+    def test_bang_calls_appended_after_special_token_calls(self):
+        """Both native formats can coexist in a single message."""
+        ds_call = _wrap_calls(_ds_tool_call("classify_invoice", '{"amount": 12500}'))
+        bang_call = '!function_call{"call":"route_for_approval","arguments":{"tier":"high-value"}}'
+        msg = AIMessage(content=ds_call + "\n" + bang_call)
+        result = normalize_native_tool_calls(msg)
+        names = [c["name"] for c in result.tool_calls]
+        assert "classify_invoice" in names
+        assert "route_for_approval" in names
+        assert "!function_call" not in result.content

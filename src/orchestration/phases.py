@@ -1117,12 +1117,68 @@ def extract_deepseek_native_tool_calls(content: Any) -> tuple[list[dict], Any]:
     return extracted, cleaned
 
 
+# DeepSeek-V3 (via OpenRouter) occasionally emits a second native format:
+#   !function_call{"call":"<name>","arguments":{...}}
+# This appears in multi-turn conversations after the first structured tool
+# call has been processed — the model reverts to a text-encoded call for
+# subsequent turns.  The JSON object uses "call" for the tool name and
+# "arguments" for the arg dict.
+_DEEPSEEK_BANG_FUNCTION_CALL_RE = re.compile(
+    r"!function_call\s*" r"(\{(?:[^{}]|\{[^{}]*\})*\})",  # JSON object one nesting level deep
+    re.DOTALL,
+)
+
+
+def extract_deepseek_bang_function_calls(content: Any) -> tuple[list[dict], Any]:
+    """Parse DeepSeek ``!function_call{...}`` text-encoded tool calls.
+
+    A second native format emitted by DeepSeek-V3 via OpenRouter in multi-turn
+    conversations.  After the first structured tool call is processed, the model
+    can revert to plain-text ``!function_call{"call":"name","arguments":{...}}``
+    for subsequent turns — the structured ``tool_calls`` field is absent, so the
+    agent loop treats the output as prose and the tool is never executed.
+
+    Returns ``([], content)`` unchanged when the pattern is absent.
+    """
+    if not isinstance(content, str) or "!function_call" not in content:
+        return [], content
+
+    import json
+
+    extracted: list[dict] = []
+    for idx, match in enumerate(_DEEPSEEK_BANG_FUNCTION_CALL_RE.finditer(content)):
+        raw = match.group(1)
+        try:
+            obj = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        name = obj.get("call") or obj.get("name") or obj.get("function")
+        args = obj.get("arguments") or obj.get("args") or obj.get("parameters") or {}
+        if not name or not isinstance(args, dict):
+            continue
+        extracted.append(
+            {
+                "name": name,
+                "args": args,
+                "id": f"deepseek_bang_{idx}_{abs(hash(raw)) & 0xFFFFFFFF:08x}",
+                "type": "tool_call",
+            }
+        )
+
+    cleaned = _DEEPSEEK_BANG_FUNCTION_CALL_RE.sub("", content)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return extracted, cleaned
+
+
 def normalize_native_tool_calls(message: Any) -> Any:
     """Pull native tool-call tokens out of message content into structured form.
 
-    Composes ``extract_deepseek_native_tool_calls`` (extract+strip) with
-    ``strip_foreign_tool_call_xml`` (strip-only, for qwen3 XML).  When the
-    message has no recognisable native tokens, returns it unchanged.
+    Composes ``extract_deepseek_native_tool_calls``,
+    ``extract_deepseek_bang_function_calls``, and
+    ``strip_foreign_tool_call_xml``.  When the message has no recognisable
+    native tokens, returns it unchanged.
 
     Otherwise returns a new ``AIMessage`` with:
       • ``content``: tokens removed
@@ -1140,8 +1196,10 @@ def normalize_native_tool_calls(message: Any) -> Any:
         return message
 
     extracted_calls, after_deepseek = extract_deepseek_native_tool_calls(content)
-    after_xml = strip_foreign_tool_call_xml(after_deepseek)
-    final_content = after_xml if isinstance(after_xml, str) else after_deepseek
+    bang_calls, after_bang = extract_deepseek_bang_function_calls(after_deepseek)
+    extracted_calls = extracted_calls + bang_calls
+    after_xml = strip_foreign_tool_call_xml(after_bang)
+    final_content = after_xml if isinstance(after_xml, str) else after_bang
 
     if not extracted_calls and final_content == content:
         return message
