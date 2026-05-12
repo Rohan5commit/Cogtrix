@@ -205,7 +205,11 @@ comparing against `cwd` and `_APP_DIR`. This means a symlink _inside_ `cwd` that
 points to `/etc/passwd` will resolve to `/etc/passwd`, which is outside `cwd`, and
 will be correctly blocked.
 
-However, the _write_ path has a subtlety: `write_file` calls `resolved.parent.mkdir(parents=True, exist_ok=True)` (line 306) and then uses `atomic_write_json(resolved, ...)` (line 310). If `resolved` points to a file that was created between validation and writing (TOCTOU), or if a symlink is created after validation but before the `open()` inside `atomic_write_json`, the write can follow the symlink to an unintended location.
+However, the _write_ path has a subtlety: `write_file` calls `resolved.parent.mkdir(parents=True,
+exist_ok=True)` (line 306) and then uses `atomic_write_json(resolved, ...)` (line 310). If
+`resolved` points to a file that was created between validation and writing (TOCTOU), or if a
+symlink is created after validation but before the `open()` inside `atomic_write_json`, the write
+can follow the symlink to an unintended location.
 
 The more exploitable scenario on Linux: `cwd` itself can be `chdir`'d to a different path by another thread after `Path.cwd().resolve()` is called (line 132) but before the file is written. The `cwd` computed during validation becomes stale. In the interactive REPL this is low risk (single-threaded user input), but in assistant mode where multiple sessions run concurrently it is a real TOCTOU window.
 

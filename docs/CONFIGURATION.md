@@ -330,7 +330,11 @@ delegate:
 
 ### Research Delegate Section
 
-When the user requests deep reasoning (via `/think` or "think deeply" in a prompt) and the agent has used web tools during its initial research, Cogtrix can spawn a **research delegate** — a sub-agent that re-fetches the same URLs with a much larger context budget and extracts structured, verbatim specifications instead of lossy summaries. The extracted content is then fed into the `deep_think` engine as high-fidelity context.
+When the user requests deep reasoning (via `/think` or "think deeply" in a prompt) and the agent has
+used web tools during its initial research, Cogtrix can spawn a **research delegate** — a sub-agent
+that re-fetches the same URLs with a much larger context budget and extracts structured, verbatim
+specifications instead of lossy summaries. The extracted content is then fed into the `deep_think`
+engine as high-fidelity context.
 
 ```yaml
 research_delegate:
@@ -1028,7 +1032,11 @@ services:
 2. New messages are passed to `MessageBuffer`, which resets a per-chat debounce timer. When the timer expires (after `debounce_seconds` of silence from that chat), all buffered messages are concatenated and dispatched as a single agent turn via `handle_batch()`. A single message with no follow-ups dispatches immediately after the quiet window.
 3. Each incoming message (or batch) is checked by the `GuardrailPipeline` (rate limit, input validation, injection detection). Blocked messages receive a canned reply without reaching the agent.
 4. Each `(channel, chat_id)` pair gets an independent `ConversationMemoryManager` — no context blending between chats.
-5. The agent runs with the same tool pipeline as interactive mode (minus excluded tools). Up to eight message management tools are injected per turn: `schedule_reply`, `queue_reply`, `edit_last_reply` (only when a prior message ID is available), `list_scheduled_messages`, `edit_scheduled_message`, `cancel_scheduled_message`, `defer_processing` (only when deferral is enabled and below max depth), and `suppress_reply` (only during re-processing passes).
+5. The agent runs with the same tool pipeline as interactive mode (minus excluded tools). Up to
+eight message management tools are injected per turn: `schedule_reply`, `queue_reply`,
+`edit_last_reply` (only when a prior message ID is available), `list_scheduled_messages`,
+`edit_scheduled_message`, `cancel_scheduled_message`, `defer_processing` (only when deferral is
+enabled and below max depth), and `suppress_reply` (only during re-processing passes).
 6. After each turn, durable facts are extracted and stored in a shared knowledge store (`data/knowledge/facts.json`).
 7. On each new message, relevant facts are recalled and injected into the agent's context — enabling cross-chat knowledge without exposing raw conversation history.
 8. The agent response is routed by `_route_response`: edit and schedule paths run independently — both can fire in the same turn. Output is sanitized (PII redaction, URL stripping, banned string removal) in each delivery branch before being sent and before being written to memory.
@@ -1234,7 +1242,11 @@ Rate limit violations are recorded but do not increment the security violation c
 
 **Encoding detection:**
 
-`EncodingDetectionGuard` scores each message with four independent sub-detectors (Morse code, Base64, hex encoding, leetspeak/ROT13), each returning 0–1. The maximum of the four scores is compared against `min_score` (default 0.6). Messages that exceed the threshold are rejected. Violations are counted toward auto-blacklisting. Tune `min_score` downward to catch more attempts (with higher false-positive risk) or upward to reduce false positives on legitimate content.
+`EncodingDetectionGuard` scores each message with four independent sub-detectors (Morse code,
+Base64, hex encoding, leetspeak/ROT13), each returning 0–1. The maximum of the four scores is
+compared against `min_score` (default 0.6). Messages that exceed the threshold are rejected.
+Violations are counted toward auto-blacklisting. Tune `min_score` downward to catch more attempts
+(with higher false-positive risk) or upward to reduce false positives on legitimate content.
 
 **Tool call guard:**
 
@@ -1246,7 +1258,11 @@ Rate limit violations are recorded but do not increment the security violation c
 
 **Auto-blacklist:**
 
-`ViolationTracker` maintains a per-chat sliding window of security violation timestamps. When a chat's violation count within the last `window_minutes` minutes reaches `max_violations`, all subsequent messages from that chat are rejected immediately (before any other check) with a blacklist reason. The blacklist state is persisted to `data/assistant/violations.json` and survives assistant restarts. Expired violations (older than the sliding window) are pruned on load.
+`ViolationTracker` maintains a per-chat sliding window of security violation timestamps. When a
+chat's violation count within the last `window_minutes` minutes reaches `max_violations`, all
+subsequent messages from that chat are rejected immediately (before any other check) with a
+blacklist reason. The blacklist state is persisted to `data/assistant/violations.json` and survives
+assistant restarts. Expired violations (older than the sliding window) are pruned on load.
 
 **Output sanitization:**
 
@@ -1256,7 +1272,11 @@ Rate limit violations are recorded but do not increment the security violation c
 - PII is replaced with typed placeholders: `[EMAIL_REDACTED]`, `[CREDIT_CARD_REDACTED]`, `[SSN_REDACTED]`, `[IP_ADDRESS_REDACTED]`.
 - URLs are replaced with `[link removed]` when `block_urls_in_output` is true.
 
-**LLM judge:** When `llm_judge.enabled: true`, an additional LLM call classifies the input as SAFE or UNSAFE. The judge is fail-closed — if the LLM call fails or returns an empty response, the message is blocked. This is intentional secure-by-default behavior: a deliberate crash of the judge must not bypass the guardrail. Use `llm_judge.model` to point the judge at a fast/cheap model alias to avoid adding 500ms–2s to every request.
+**LLM judge:** When `llm_judge.enabled: true`, an additional LLM call classifies the input as SAFE
+or UNSAFE. The judge is fail-closed — if the LLM call fails or returns an empty response, the
+message is blocked. This is intentional secure-by-default behavior: a deliberate crash of the judge
+must not bypass the guardrail. Use `llm_judge.model` to point the judge at a fast/cheap model alias
+to avoid adding 500ms–2s to every request.
 
 **Disabling:** Set `guardrails.enabled: false` to bypass the entire pipeline. The `GuardrailPipeline` still exists in the handler but all checks return safe immediately.
 
@@ -1302,7 +1322,7 @@ Rate limit violations are recorded but do not increment the security violation c
 | `COGTRIX_API_PORT` | API server bind port (default `8000`) | `3001` |
 | `COGTRIX_API_WORKERS` | Number of uvicorn workers (default `1`) | `4` |
 
-#### Docker Healthcheck
+### Docker Healthcheck
 
 The container image includes a built-in healthcheck that probes `GET /api/v1/health` using Python's stdlib `urllib` (no `curl` or `wget` required). This enables `depends_on: condition: service_healthy` in docker-compose:
 
@@ -1439,7 +1459,12 @@ python cogtrix.py --setup --setup-docs https://example.com/cogtrix-config-docs
 - API keys entered during bootstrap are injected into the final YAML, so the LLM never sees the actual key value.
 - The output file is shown after writing: `Config written to: ~/.cogtrix.yaml`.
 
-**Docker auto-start:** When running the official container image, the container automatically launches the setup wizard if all of the following are true: (1) no command-line arguments were passed to the container, (2) no config file exists at `/app/.cogtrix.yaml` or `/app/.cogtrix.json`, (3) none of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `COGTRIX_OLLAMA`, or `OLLAMA_BASE_URL` is set, and (4) stdin is a TTY. This simplifies first-run setup:
+**Docker auto-start:** When running the official container image, the container automatically
+launches the setup wizard if all of the following are true: (1) no command-line arguments were
+passed to the container, (2) no config file exists at `/app/.cogtrix.yaml` or `/app/.cogtrix.json`,
+(3) none of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`,
+`DEEPSEEK_API_KEY`, `COGTRIX_OLLAMA`, or `OLLAMA_BASE_URL` is set, and (4) stdin is a TTY. This
+simplifies first-run setup:
 
 ```bash
 docker run -it -v ~/.cogtrix.yaml:/app/.cogtrix.yaml ghcr.io/northlandpositronics/cogtrix:latest
@@ -1828,7 +1853,11 @@ models:
     temperature: 0.5
 ```
 
-**Auto-migration:** Old configs continue to work without changes. When Cogtrix loads a config that has model fields (`model`, `temperature`, `context_window`) inside a provider entry, they are automatically migrated to the `models` registry as a new entry named after that provider. Similarly, top-level `provider` and `model` keys are mapped to `models.default` by matching against existing registry entries. A log warning is emitted for each migrated field.
+**Auto-migration:** Old configs continue to work without changes. When Cogtrix loads a config that
+has model fields (`model`, `temperature`, `context_window`) inside a provider entry, they are
+automatically migrated to the `models` registry as a new entry named after that provider. Similarly,
+top-level `provider` and `model` keys are mapped to `models.default` by matching against existing
+registry entries. A log warning is emitted for each migrated field.
 
 **Recommended steps to update manually:**
 

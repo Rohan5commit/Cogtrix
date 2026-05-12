@@ -7,8 +7,8 @@ on:
       - '*.md'
       - 'docs/**'
       - 'man/**'
-      - '.markdownlint*.yaml'
-      - '.markdownlint*.json'
+      - '.github/cogtrix.markdownlint.yml'
+      - '.github/workflows/ci-docs.yml'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,12 @@ jobs:
       - name: Lint Markdown
         uses: DavidAnson/markdownlint-cli2-action@v19
         with:
+          # Consolidated config — previous setup split rules across
+          # .markdownlint.yaml and .markdownlint-cli2.yaml at the repo
+          # root.  No project-side file exclusions: every project
+          # markdown file is linted.  Only vendor directories the repo
+          # doesn't own (.venv, node_modules) are skipped.
+          config: '.github/cogtrix.markdownlint.yml'
           globs: |
             **/*.md
             !.venv/**

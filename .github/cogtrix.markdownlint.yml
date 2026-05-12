@@ -1,12 +1,14 @@
-# Cogtrix markdownlint configuration
-# These relaxed defaults allow the Docs CI to gate NEW content issues in
-# changed/added files without failing on ~5000 pre-existing style violations
-# across 95+ files. Formatting rules are disabled; only structural and
-# content correctness rules remain active.
+# Cogtrix markdownlint configuration.
+# Applied to every tracked markdown file by .github/workflows/ci-docs.yml.
+# The project uses "one line per paragraph" prose style, so the
+# line-length limit is set generously but a hard ceiling still catches
+# pathological cases (tables dumped without column wrapping, etc.).
 
-# MD013: line-length — relaxed for docs with code blocks, URLs, tables
+# MD013: line-length — 400 chars is enough for typical prose
+# paragraphs but flags lines that should have been wrapped or
+# reformatted as tables / code blocks.
 MD013:
-  line_length: 300
+  line_length: 400
   code_blocks: false
   tables: false
   headings: false
