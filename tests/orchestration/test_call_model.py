@@ -1140,3 +1140,152 @@ class TestGuardTruncatedToolCalls:
         result = self.guard(msg, None, self.log)
         assert "write_file" in result.content
         assert "append_file" in result.content
+
+    # --- gap-coverage tests (added in review of PR #1370) ---
+
+    def test_blocks_heuristic_via_usage_metadata_output_tokens(self):
+        """Tier 2 heuristic also reads ``response.usage_metadata.output_tokens``.
+
+        Some providers (Anthropic + langchain_core 1.3+, Gemini) expose
+        completion token counts on the message's ``usage_metadata``
+        rather than in ``response_metadata.token_usage``.  When the
+        token_usage path is empty/missing, the guard must fall back
+        to ``usage_metadata`` — otherwise the heuristic silently
+        skips the very providers it's meant to catch.
+        """
+        # Build the AIMessage directly so we can populate usage_metadata
+        # without going through the _ai_msg helper (which only sets
+        # response_metadata.token_usage).
+        msg = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "write_file",
+                    "args": {"path": "/tmp/x.py", "content": "x" * 8000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+            usage_metadata={
+                "input_tokens": 500,
+                "output_tokens": 4096,
+                "total_tokens": 4596,
+            },
+        )
+        result = self.guard(msg, None, self.log)
+        assert not result.tool_calls, (
+            "guard must read usage_metadata.output_tokens when "
+            "response_metadata.token_usage is missing"
+        )
+        assert "write_file" in result.content
+        self.log.warning.assert_called_once()
+
+    def test_no_block_when_model_max_tokens_set_but_not_reached(self):
+        """``model_max_tokens`` configured but completion well below it.
+
+        When the model is configured with ``max_tokens=4096`` and the
+        response uses only 3500 (not in ``_COMMON_TOKEN_CAPS`` and below
+        the configured cap), neither Tier 1 nor Tier 2 should fire,
+        even when the tool-call payload is large.  This protects
+        against false positives during long-but-complete responses.
+        """
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {"path": "/tmp/x.py", "content": "x" * 8000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="tool_calls",
+            completion_tokens=3500,  # below configured cap and not a power-of-2 boundary
+        )
+        result = self.guard(msg, model_max_tokens=4096, log=self.log)
+        assert result.tool_calls, (
+            "configured max_tokens not yet reached and completion not "
+            "at a heuristic cap — must not block"
+        )
+        self.log.warning.assert_not_called()
+
+    def test_malformed_metadata_does_not_crash_guard(self):
+        """Guard must swallow internal exceptions and return the response unchanged.
+
+        The agent turn must never crash because the guard hit unexpected
+        data shapes from a misbehaving provider.  Passes a malformed
+        ``finish_reason_details`` (string instead of dict) that forces
+        the fallback chain to call ``.get`` on a non-dict, raising
+        ``AttributeError`` — caught by the broad ``except Exception``
+        in the guard.  The returned object must be the original
+        response, not a synthesised error message.
+        """
+        msg = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "write_file",
+                    "args": {"content": "x" * 4000},
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            response_metadata={
+                # First two keys are falsy so the OR chain falls through
+                # to finish_reason_details, which is malformed.
+                "finish_reason": "",
+                "stop_reason": None,
+                "finish_reason_details": "not-a-dict",
+                "token_usage": {"completion_tokens": 4096},
+            },
+        )
+        result = self.guard(msg, None, self.log)
+        # Original response returned unchanged — tool_calls preserved.
+        assert result is msg, "exception path must return the original response unchanged"
+        assert result.tool_calls
+
+    @pytest.mark.xfail(
+        reason=(
+            "Known limitation of the Tier 2 heuristic: when model_max_tokens "
+            "is set well above completion_tokens (legitimate stop, not "
+            "truncation), the heuristic still fires if completion_tokens "
+            "happens to land on a _COMMON_TOKEN_CAPS value AND args >= 1KB. "
+            "The PR docstring says ``model_max_tokens`` takes precedence "
+            "over the heuristic — but the current implementation only "
+            "checks ``completion_tokens >= model_max_tokens`` for Tier 1; "
+            "the heuristic still runs as ``elif`` when below the cap.  "
+            "Remove this xfail when the heuristic is suppressed for "
+            "completion_tokens significantly below a configured cap."
+        ),
+        strict=False,
+    )
+    def test_no_block_when_model_max_higher_than_coincidental_cap(self):
+        """Legitimate large response at coincidental cap boundary.
+
+        Scenario: model configured with ``max_tokens=8192`` returns a
+        legitimate complete response that happens to use exactly 4096
+        completion tokens with a 5 KB write_file payload (e.g. a
+        medium-sized config file).  This is a false-positive risk for
+        the current heuristic.
+        """
+        msg = self._ai_msg(
+            [
+                {
+                    "name": "write_file",
+                    "args": {
+                        "path": "/tmp/config.yaml",
+                        "content": "key: value\n" * 500,  # ~5500 chars, well below cap
+                    },
+                    "id": "1",
+                    "type": "tool_call",
+                }
+            ],
+            finish_reason="tool_calls",
+            completion_tokens=4096,  # coincidental match with _COMMON_TOKEN_CAPS
+        )
+        result = self.guard(msg, model_max_tokens=8192, log=self.log)
+        assert result.tool_calls, (
+            "model_max_tokens=8192 was not reached (completion=4096) — "
+            "the configured cap should take precedence over the heuristic"
+        )
+        self.log.warning.assert_not_called()
