@@ -130,7 +130,7 @@ openai==2.32.0
     # via
     #   cogtrix
     #   langchain-openai
-orjson==3.11.8
+orjson==3.11.9
     # via
     #   langgraph-sdk
     #   langsmith
@@ -176,7 +176,7 @@ python-dotenv==1.2.2
     # via
     #   cogtrix
     #   pydantic-settings
-pytz==2026.1.post1
+pytz==2026.2
     # via cogtrix
 pyyaml==6.0.3
     # via
@@ -196,7 +196,7 @@ requests==2.33.0
     #   tiktoken
 requests-toolbelt==1.0.0
     # via langsmith
-rich==14.3.3
+rich==15.0.0
     # via cogtrix
 six==1.17.0
     # via python-dateutil
