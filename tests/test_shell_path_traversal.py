@@ -272,11 +272,15 @@ class TestShellOrphanedProcessCleanup:
 
     def test_timeout_kills_child_process(self) -> None:
         """A child process spawned by the shell command is killed on timeout."""
-        # Use a shell command that starts a background sleeper and then
-        # sleeps itself.  The background sleeper should be in the same
-        # process group and killed when the timeout fires.
+        # Use a UNIQUE marker in the sleep argument so pgrep cannot
+        # collide with unrelated processes that happen to have ``sleep``
+        # in their command line (e.g. local bash watchers running
+        # ``while ...; do sleep 30; done``).  The marker is a
+        # non-conflicting large second count combined with a probe-id
+        # comment that pgrep -f will match on.
+        probe = f"cogtrix_orphan_probe_{os.getpid()}_{int(time.time() * 1000)}"
         result = execute_shell_command(
-            "sleep 30 & sleep 30",
+            f"sleep 31337 & sleep 31337  # {probe}",
             timeout=1,
         )
         assert "timed out" in result.lower()
@@ -284,22 +288,38 @@ class TestShellOrphanedProcessCleanup:
         # Give the OS a moment to reap the processes
         time.sleep(0.5)
 
-        # Verify no sleeper processes remain by checking pgrep
-        # (use a unique marker to avoid colliding with other tests)
+        # Verify no sleeper processes remain by checking pgrep against
+        # the unique probe marker.
         try:
             procs = subprocess.run(
-                ["pgrep", "-f", "sleep 30"],
+                ["pgrep", "-f", probe],
                 capture_output=True,
                 text=True,
                 timeout=5,
             )
-            # If pgrep finds matches, they are orphaned survivors.
-            # We allow the test to pass if pgrep itself is not available.
+            # If pgrep finds matches, they are orphaned survivors.  We
+            # allow the test to pass if pgrep itself is not available.
             if procs.returncode == 0:
-                pids = [p for p in procs.stdout.strip().split("\n") if p.strip()]
-                # Exclude our own pgrep process if it matched
-                pids = [p for p in pids if int(p) != procs.pid]
-                assert len(pids) == 0, f"Orphaned sleep processes found: {pids}"
+                raw_pids = [p for p in procs.stdout.strip().split("\n") if p.strip()]
+                # ``pgrep -f`` captures a snapshot of /proc; transient
+                # matches (including pgrep itself, when matched via
+                # ``-f``) may already be gone by the time we evaluate.
+                # ``os.kill(pid, 0)`` raises ``ProcessLookupError`` for
+                # dead PIDs — only still-alive PIDs are real orphans.
+                alive: list[str] = []
+                for p in raw_pids:
+                    try:
+                        pid_int = int(p)
+                    except ValueError:
+                        continue
+                    try:
+                        os.kill(pid_int, 0)
+                    except ProcessLookupError:
+                        continue
+                    except PermissionError:
+                        pass  # alive but owned by someone else
+                    alive.append(p)
+                assert len(alive) == 0, f"Orphaned sleep processes found: {alive}"
         except FileNotFoundError:
             # pgrep not available — skip the orphan check
             pass

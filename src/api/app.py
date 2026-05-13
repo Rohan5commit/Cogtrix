@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -246,15 +247,43 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             "Remove the variable or set COGTRIX_ENV to a non-production value."
         )
 
-    # Create database tables (idempotent; no-op when tables exist)
+    # Create database tables (idempotent; no-op when tables exist).
+    #
+    # CRITICAL: resolve the engine module via ``sys.modules`` rather
+    # than ``import src.api.db.engine``.  The plain import statement
+    # reads ``src.api.db.engine`` as an attribute on the parent
+    # ``src.api.db`` package — and that attribute is mutated by
+    # ``tests/test_api_db_url_resolution.py::_reimport_engine`` when it
+    # calls ``importlib.import_module('src.api.db.engine')`` (Python's
+    # import machinery sets the new submodule object on the parent
+    # package).  The polluter's teardown restores
+    # ``sys.modules['src.api.db.engine']`` but does NOT restore the
+    # parent-package attribute, so post-teardown the plain ``import``
+    # returns the orphaned re-imported module (empty ``Base.metadata``,
+    # fresh ``_engine``) while the package-level ``get_db`` / models
+    # still bind to the original module — table creation lands on one
+    # engine and route queries hit another, producing
+    # ``OperationalError: no such table: users``.
+    #
+    # Reading directly from ``sys.modules`` bypasses the parent
+    # attribute and always returns the module that holds the
+    # registered models and the get_db / session factory closures.
     import src.api.db.models  # noqa: F401 — registers all ORM model classes
-    from src.api.db.engine import Base, engine, validate_connection
+
+    _engine_mod = sys.modules["src.api.db.engine"]
+    Base = _engine_mod.Base
+    validate_connection = _engine_mod.validate_connection
+    engine = _engine_mod.engine
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     log.info("Database tables ready")
     await validate_connection()
     log.info("Database connection validated")
+
+    # Stash the captured module reference on app.state so the shutdown
+    # block below resets the exact same cache that startup populated.
+    app.state._db_engine_module = _engine_mod
 
     # Load Cogtrix config
     cfg = None
@@ -590,14 +619,40 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as exc:
             log.warning("Error stopping MCP manager: %s", exc)
 
-    # Dispose the async engine connection pool
-    try:
-        from src.api.db.engine import engine as _engine
+    # Dispose the async engine connection pool (only if it was built),
+    # then reset the module-level cache so the next lifespan starts
+    # with a fresh engine bound to its own event loop.  Without the
+    # reset, consecutive ``with TestClient(...)`` blocks reuse the
+    # disposed engine whose aiosqlite worker threads are still tied to
+    # the previous (now-closed) loop — any in-flight callback then
+    # fires on the closed loop and surfaces as
+    # ``PytestUnhandledThreadExceptionWarning: RuntimeError: Event loop
+    # is closed``.
+    #
+    # CRITICAL: uses the engine module reference captured at startup
+    # (``app.state._db_engine_module``), not a fresh ``import``.  If a
+    # test earlier in the run re-imported ``src.api.db.engine`` (e.g.
+    # ``test_api_db_url_resolution._reimport_engine``), a fresh
+    # ``import`` here would resolve a different module whose ``_engine``
+    # is ``None`` — the dispose-and-reset branch would be silently
+    # skipped and the ORIGINAL module's engine would survive across
+    # TestClient cycles, breaking per-test data isolation in tests that
+    # share ``:memory:`` SQLite via the global cache.
+    import asyncio as _asyncio
 
-        await _engine.dispose()
-        log.info("Database engine disposed")
-    except Exception as exc:
-        log.warning("Error disposing DB engine: %s", exc)
+    _db_engine_mod = getattr(app.state, "_db_engine_module", None)
+    if _db_engine_mod is not None and _db_engine_mod._engine is not None:
+        try:
+            await _db_engine_mod._engine.dispose()
+            # One event-loop tick after dispose gives aiosqlite worker
+            # callbacks a chance to land before the loop closes.
+            await _asyncio.sleep(0)
+            log.info("Database engine disposed")
+        except Exception as exc:
+            log.warning("Error disposing DB engine: %s", exc)
+        finally:
+            _db_engine_mod._engine = None
+            _db_engine_mod._session_factory = None
 
     log.info("Cogtrix API shutdown complete")
 
