@@ -186,7 +186,7 @@ pyyaml==6.0.3
     #   langchain-core
 regex==2026.4.4
     # via tiktoken
-requests==2.33.0
+requests==2.34.0
     # via
     #   cogtrix
     #   langchain-classic
