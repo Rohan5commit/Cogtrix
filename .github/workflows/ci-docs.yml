@@ -1,0 +1,38 @@
+name: Docs CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '*.md'
+      - 'docs/**'
+      - 'man/**'
+      - '.github/cogtrix.markdownlint.yml'
+      - '.github/workflows/ci-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Markdown lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@v19
+        with:
+          # Consolidated config — previous setup split rules across
+          # .markdownlint.yaml and .markdownlint-cli2.yaml at the repo
+          # root.  No project-side file exclusions: every project
+          # markdown file is linted.  Only vendor directories the repo
+          # doesn't own (.venv, node_modules) are skipped.
+          config: '.github/cogtrix.markdownlint.yml'
+          globs: |
+            **/*.md
+            !.venv/**
+            !node_modules/**

@@ -302,7 +302,8 @@ Always the last message for a turn.
     "input_tokens": 1420,
     "output_tokens": 380,
     "duration_ms": 4200,
-    "tool_calls": 3
+    "tool_calls": 3,
+    "text": "The capital of France is Paris."
   },
   "seq": 49,
   "ts": "2026-03-04T12:34:59.200Z"
@@ -317,6 +318,7 @@ Always the last message for a turn.
 | output_tokens | int    | Output tokens |
 | duration_ms   | int    | Wall-clock turn duration in milliseconds |
 | tool_calls    | int    | Number of tool invocations |
+| text          | string | Full assembled agent response text for this turn |
 
 ---
 

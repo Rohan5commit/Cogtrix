@@ -223,6 +223,8 @@ export interface SessionOut {
 export interface SessionCreateRequest {
   name?: string;           // max 256 chars; defaults to "Session YYYY-MM-DD HH:MM"
   config?: SessionConfig;
+  initial_tools?: string[];      // tool names to pin into active set immediately
+  auto_approve_tools?: string[]; // tool names to auto-approve (no confirmation prompt)
 }
 
 export interface SessionPatchRequest {
@@ -806,6 +808,7 @@ export interface DonePayload {
   output_tokens: number;
   duration_ms: number;
   tool_calls: number;
+  text?: string;           // full assembled agent response text for this turn
 }
 
 /**
@@ -885,6 +888,7 @@ export interface SystemInfoOut {
   python_version: string;
   debug: boolean;
   verbose: boolean;
+  verbosity: number;       // 0=normal, 1=debug, 2=verbose, 3=trace
   uptime_s: number;
   started_at: string;  // ISO 8601 UTC
 }
@@ -892,6 +896,7 @@ export interface SystemInfoOut {
 export interface DebugToggleRequest {
   debug?: boolean | null;    // null = toggle current state
   verbose?: boolean | null;  // null = leave unchanged
+  verbosity?: number | null; // 0–3; supersedes debug/verbose when provided
 }
 
 export interface HealthOut {

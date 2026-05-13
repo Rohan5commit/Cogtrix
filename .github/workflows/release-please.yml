@@ -18,11 +18,12 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: .github/release/release-please-config.json
+          manifest-file: .github/release/release-please-manifest.json
 
   # ─────────────────────────────────────────────────────────────
   # Keep uv.lock in sync with the version bump
@@ -56,8 +57,54 @@ jobs:
           ref: ${{ steps.find-pr.outputs.branch }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/setup-node@v4
+        if: steps.find-pr.outputs.skip != 'true'
+        with:
+          node-version: "20"
+
       - uses: astral-sh/setup-uv@v7
         if: steps.find-pr.outputs.skip != 'true'
+
+      # release-please's CHANGELOG output uses double-blank section separators
+      # and one-line-per-entry with long inline GitHub commit URLs — both
+      # trip our markdown-lint config (MD012 multi-blank, MD013 line-length).
+      # The release-please-action surface doesn't expose the underlying
+      # conventional-changelog template, so we post-process the file with
+      # prettier (proseWrap=always, width=400) to produce lint-clean output.
+      - name: Format CHANGELOG.md (markdown-lint clean)
+        if: steps.find-pr.outputs.skip != 'true'
+        run: npx --yes prettier@3 --prose-wrap always --print-width 400 --write CHANGELOG.md
+
+      - name: Commit formatted CHANGELOG
+        id: commit-changelog
+        if: steps.find-pr.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet CHANGELOG.md; then
+            echo "CHANGELOG.md already lint-clean"
+            exit 0
+          fi
+          # Same Contents-API auto-sign pattern as the lockfile commit below.
+          BLOB_SHA=$(git ls-files -s CHANGELOG.md | awk '{print $2}')
+          BRANCH="${{ steps.find-pr.outputs.branch }}"
+          CONTENT_FILE=$(mktemp)
+          PAYLOAD=$(mktemp)
+          base64 -w0 CHANGELOG.md > "$CONTENT_FILE"
+          jq -n \
+            --rawfile content "$CONTENT_FILE" \
+            --arg message "chore: format CHANGELOG.md (markdown lint-clean)" \
+            --arg sha "$BLOB_SHA" \
+            --arg branch "$BRANCH" \
+            '{message: $message, content: ($content | rtrimstr("\n")), sha: $sha, branch: $branch}' \
+            > "$PAYLOAD"
+          RESPONSE=$(gh api "repos/${{ github.repository }}/contents/CHANGELOG.md" \
+            --method PUT \
+            --input "$PAYLOAD")
+          NEW_SHA=$(echo "$RESPONSE" | jq -r '.commit.sha')
+          rm -f "$CONTENT_FILE" "$PAYLOAD"
+          echo "Committed formatted CHANGELOG.md via GitHub API (auto-signed)"
+          echo "new_sha=${NEW_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Regenerate uv.lock
         if: steps.find-pr.outputs.skip != 'true'
@@ -108,9 +155,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Use the new commit SHA if uv.lock was updated, otherwise fall back to HEAD
-          NEW_SHA="${{ steps.commit-lockfile.outputs.new_sha }}"
-          SHA="${NEW_SHA:-$(git rev-parse HEAD)}"
+          # Use the latest commit SHA (lockfile commit > CHANGELOG commit >
+          # the pre-step HEAD), so the status reflects the final state of the
+          # release PR after both auto-commits.
+          LOCKFILE_SHA="${{ steps.commit-lockfile.outputs.new_sha }}"
+          CHANGELOG_SHA="${{ steps.commit-changelog.outputs.new_sha }}"
+          SHA="${LOCKFILE_SHA:-${CHANGELOG_SHA:-$(git rev-parse HEAD)}}"
           REPO="${{ github.repository }}"
           for context in "Source branch must be next" "Code quality" "Test (Python 3.13)"; do
             gh api "repos/${REPO}/statuses/${SHA}" \

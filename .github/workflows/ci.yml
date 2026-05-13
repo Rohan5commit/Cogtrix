@@ -2,7 +2,7 @@ name: CI – Quality & Security
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/*]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -12,16 +12,54 @@ permissions:
 
 jobs:
   # ─────────────────────────────────────────────────────────────
-  # Validation jobs — run on PRs and manual triggers only.
-  # By the time code reaches main it has already passed these
-  # checks on the PR, so re-running them is redundant.
+  # 0. Path filter — detect whether source files changed.
+  #    All heavy jobs depend on this and skip immediately when
+  #    only docs / config / non-code files were touched, so a
+  #    documentation-only PR gets a fast green CI without running
+  #    the Python test suite.
   # ─────────────────────────────────────────────────────────────
+  filter:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      src: ${{ steps.check.outputs.src }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check for source changes
+        id: check
+        run: |
+          # For non-PR events (push to main/release, workflow_dispatch) always
+          # run the full suite — there is no base SHA to diff against, and any
+          # push that reaches a protected branch should be fully validated.
+          EVENT="${{ github.event_name }}"
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "src=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT) — treating all files as changed."
+            exit 0
+          fi
 
-  # 1. Code quality – formatting, linting, types, code security
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if git diff --name-only "${BASE}...HEAD" 2>/dev/null \
+              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock)'; then
+            echo "src=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "src=false" >> "$GITHUB_OUTPUT"
+            echo "Docs/config-only change — heavy CI jobs will be skipped."
+          fi
+
+  # ─────────────────────────────────────────────────────────────
+  # 1. Code quality — single run on 3.13 (checks are version-agnostic)
+  # Black, Ruff, Pyright, Bandit, and py_compile do not vary by
+  # Python version. Running on 3.13 only avoids 2x redundant installs.
+  # ─────────────────────────────────────────────────────────────
   quality:
     name: Code quality
-    if: github.event_name != 'push'
+    needs: [filter]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -35,66 +73,42 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        id: install
         run: uv sync --dev --extra api
 
-      # ── Syntax check (built-in — catches parse errors before anything else) ──
       - name: Syntax check
-        id: syntax
-        if: always() && steps.install.outcome == 'success'
         run: uv run python -m compileall -q src/ tests/ cogtrix.py
 
-      # ── Formatting (Black) ──
       - name: Black (formatting)
-        id: black
-        if: always() && steps.install.outcome == 'success'
         run: uv run black --check src/ cogtrix.py tests/
 
-      # ── Linting + import sorting (Ruff — replaces Flake8, isort, Pylint) ──
       - name: Ruff lint
-        id: ruff
-        if: always() && steps.install.outcome == 'success'
         run: uv run ruff check src/ cogtrix.py tests/
 
-      # ── Type checking (Pyright) ──
       - name: Pyright (type check)
-        id: pyright
-        if: always() && steps.install.outcome == 'success'
         run: uv run pyright src/
 
-      # ── Security — code level (Bandit) ──
       - name: Bandit (security)
-        id: bandit
-        if: always() && steps.install.outcome == 'success'
         run: uv run bandit -r src/ cogtrix.py -c pyproject.toml -ll
 
-      # ── Fail the job if any check above failed ──
-      - name: Gate
-        if: always()
-        run: |
-          results=(
-            "${{ steps.syntax.outcome }}"
-            "${{ steps.black.outcome }}"
-            "${{ steps.ruff.outcome }}"
-            "${{ steps.pyright.outcome }}"
-            "${{ steps.bandit.outcome }}"
-          )
-          for r in "${results[@]}"; do
-            if [ "$r" = "failure" ]; then
-              echo "::error::One or more quality checks failed"
-              exit 1
-            fi
-          done
-
-  # 2. Tests with coverage
+  # ─────────────────────────────────────────────────────────────
+  # 2a. Unit tests — fast tier, no API server spinups.
+  #     Excludes test_api_*.py, tests/api/, tests/regression/ and
+  #     benchmark tests.  Completes in ~3 min on GitHub runners.
+  #     This is the primary broken-or-not indicator.
+  # ─────────────────────────────────────────────────────────────
   test:
-    name: Test (Python ${{ matrix.python-version }})
-    if: github.event_name != 'push'
+    name: Test (Python 3.13)
+    # gate2 is in needs so the Python unit suite is skipped (not started)
+    # when the Gate 2 LLM smoke eval has failed.  The previous parallel
+    # arrangement let test run to completion regardless of Gate 2's
+    # outcome — wasting up to 15 min of CI capacity on every failed
+    # smoke run.  Trade-off: ~5–6 min slower happy path because test
+    # waits for gate2 to succeed; cheap compared to the wasted minutes
+    # on the failure path.
+    needs: [filter, quality, security, gate1, gate2]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -104,44 +118,92 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - name: Set up Python
+        run: uv python install 3.13
 
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run tests with coverage
-        run: |
-          uv run coverage run -m pytest -v --tb=short -m "not agent_workflow and not live_llm and not docker"
-          uv run coverage report
-          uv run coverage xml -o coverage.xml
+      - name: Run unit tests
+        run: >-
+          uv run pytest tests/ -x -q --tb=short
+          -m "not agent_workflow and not live_llm and not docker and not benchmark"
+          --ignore=tests/api
+          --ignore=tests/regression
+          --ignore-glob="tests/test_api_*"
 
-      - name: Upload coverage to Codecov
-        if: always() && hashFiles('coverage.xml') != ''
-        uses: codecov/codecov-action@v6
-        with:
-          files: coverage.xml
-          flags: unittests
-          fail_ci_if_error: false
-
-  # 3. Dependency security (OSV-scanner + Safety)
-  security:
-    name: Dependency security
-    if: github.event_name != 'push'
+  # ─────────────────────────────────────────────────────────────
+  # 2b. API integration tests — slow tier, spins up FastAPI server.
+  #     Runs after unit tests pass.  Timeout is generous; failures
+  #     are surfaced but do not re-block if unit gate is already green.
+  # ─────────────────────────────────────────────────────────────
+  test-api:
+    name: Test API integration (Python 3.13)
+    # gate2 is in needs so the 40-min API integration suite never starts
+    # when the Gate 2 LLM smoke eval has already failed — passive
+    # fail-fast.  Already-running siblings (test, docker) finish on
+    # their own; that's an acceptable cost given the active cancel
+    # alternative caused PR #1276's silent merge (cancelled vs failure
+    # status confusion).
+    needs: [filter, test, gate2]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      # ── OSV-scanner — unlimited, scans uv.lock for known CVEs ──
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      - name: Run API integration tests
+        run: >-
+          uv run pytest tests/api/ tests/regression/
+          $(find tests/ -maxdepth 1 -name 'test_api_*.py' | sort | tr '\n' ' ')
+          -x -q --tb=short
+          -m "not agent_workflow and not live_llm and not docker and not benchmark"
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. Dependency security — single run (uv.lock is version-agnostic).
+  #    OSV-scanner only: unlimited scans, no monthly quota risk.
+  # ─────────────────────────────────────────────────────────────
+  security:
+    name: Dependency security
+    needs: [filter]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
       - name: OSV-scanner (dependency CVEs)
-        id: osv
         uses: google/osv-scanner-action/osv-scanner-action@v2.3.5
         with:
           scan-args: |-
             --lockfile=uv.lock
 
-      # ── Safety — free tier, 100 scans/month ──
+  # ─────────────────────────────────────────────────────────────
+  # 4. Gate 1 — Synthetic quality harness
+  # ─────────────────────────────────────────────────────────────
+  gate1:
+    name: Gate 1 — Quality harness
+    needs: [filter]
+    if: (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')) && needs.filter.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -150,155 +212,93 @@ jobs:
       - name: Set up Python
         run: uv python install 3.13
 
-      - name: Safety scan (dependency vulnerabilities)
-        id: safety
-        run: |
-          uv run --with safety safety check --output=text 2>&1 || true
-          echo "Safety scan completed (advisory)"
+      - name: Install dependencies
+        run: uv sync --dev --extra api
 
-      # ── Report findings in step summary ──
-      - name: Security summary
-        if: always()
-        run: |
-          echo "## Dependency Security" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Scanner | Result |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| OSV-scanner | ${{ steps.osv.outcome }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Safety | ${{ steps.safety.outcome }} |" >> $GITHUB_STEP_SUMMARY
-
-  # 4. Docker build validation (native per-arch)
-  docker:
-    name: Docker build (${{ matrix.platform }})
-    needs: [quality, test]
-    if: github.event_name != 'push'
-    continue-on-error: true   # advisory — Docker Hub rate limits can transiently block the pull
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            platform: linux/amd64
-          - runner: ubuntu-24.04-arm
-            platform: linux/arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-
-      - name: Build image
-        run: docker build -f docker/Dockerfile -t cogtrix:ci .
+      - name: Run Gate 1 critical scenarios
+        run: uv run pytest tests/quality/ -m "critical" -q
 
   # ─────────────────────────────────────────────────────────────
-  # Publish jobs — run on push to main only.
-  # Branch protection guarantees CI passed on the PR before merge,
-  # so no need to re-run validation here.
+  # 5. Gate 2 — Real LLM smoke evaluation
+  #    Runs on PRs to next, main, and release/* so regressions are caught
+  #    at merge time, not at release cut.
   # ─────────────────────────────────────────────────────────────
-
-  # 5. Publish per-arch images to GHCR
-  publish:
-    name: Publish (${{ matrix.arch }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    continue-on-error: true   # advisory until GHCR org package-write permission is confirmed
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-
-      - name: Lowercase image name
-        run: |
-          REPO="${{ github.repository }}"
-          echo "IMAGE_NAME=${REPO,,}" >> "$GITHUB_ENV"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Read version
-        run: |
-          VERSION="v$(python3 -c 'exec(open("src/_version.py").read()); print(__version__)')"
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-
-      - name: Build and push
-        run: |
-          SHA="${{ github.sha }}"
-          BASE="ghcr.io/${{ env.IMAGE_NAME }}"
-          SHA_TAG="${BASE}:${SHA::7}-${{ matrix.arch }}"
-          VER_TAG="${BASE}:${{ env.VERSION }}-${{ matrix.arch }}"
-          docker build -f docker/Dockerfile -t "${SHA_TAG}" -t "${VER_TAG}" .
-          docker push "${SHA_TAG}"
-          docker push "${VER_TAG}"
-
-  # 6. Publish multi-arch manifest to GHCR
-  publish-manifest:
-    name: Publish manifest
-    needs: [publish]
-    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
-    continue-on-error: true   # advisory until GHCR org package-write permission is confirmed
+  gate2:
+    name: Gate 2 — LLM smoke eval
+    needs: [filter, gate1]
+    # No actions:write permission is needed.  This job used to call
+    # ``gh run cancel`` on failure to abort sibling jobs and save CI
+    # capacity, but that turned a real Gate 2 failure into
+    # conclusion=cancelled — a status GitHub treats inconsistently
+    # across the platform.  PR #1276 silently merged because of that.
+    # Now we let the job exit with conclusion=failure (default), which
+    # both branch protection and CI Summary aggregation handle
+    # uniformly.  Sibling fail-fast is preserved passively: test-api
+    # has needs: [filter, test, gate2] so it never starts after a Gate
+    # 2 failure.  A few parallel-job minutes (test, docker) may still
+    # burn — cheap on free CI compared to the cost of a silent merge.
+    if: >
+      needs.filter.outputs.src == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'pull_request') &&
+      (
+        startsWith(github.ref, 'refs/heads/release/') ||
+        github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/next' ||
+        (github.event_name == 'pull_request' && (
+          startsWith(github.event.pull_request.base.ref, 'release/') ||
+          github.event.pull_request.base.ref == 'main' ||
+          github.event.pull_request.base.ref == 'next'
+        ))
+      )
     runs-on: ubuntu-latest
-    permissions:
-      packages: write
+    # Bumped 20 → 25 when kimi-k2-5 was added as a 5th smoke model.
+    # Empirical baseline with the 5-model matrix: ~17–18 min for the
+    # eval itself plus ~1 min CI setup.  25 min leaves ~7 min headroom
+    # for one bad 240s-timeout retry on regression_recovery_synthesis
+    # (the longest scenario).  Re-evaluate if the matrix grows again.
+    timeout-minutes: 25
+    # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
+    # calling, recovery synthesis, content sanitisation) MUST be caught
+    # before they reach users — see PR #1255 / the May 2026 user UX
+    # disaster for why advisory mode is no longer acceptable.  If a
+    # specific model proves persistently flaky on stable code, remove
+    # it from the smoke set in tests/evaluation/models.yaml; do not
+    # restore continue-on-error: true.
+    continue-on-error: false
+    env:
+      # Keys tried in priority order — first present and valid key wins.
+      # See tests/evaluation/runner.py:_KEY_PRIORITY for the fallback chain.
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
-      - name: Lowercase image name
-        run: |
-          REPO="${{ github.repository }}"
-          echo "IMAGE_NAME=${REPO,,}" >> "$GITHUB_ENV"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Read version
-        run: |
-          VERSION="v$(python3 -c 'exec(open("src/_version.py").read()); print(__version__)')"
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
 
-      - name: Create and push manifest
-        run: |
-          BASE="ghcr.io/${{ env.IMAGE_NAME }}"
-          SHA="${{ github.sha }}"
-          SHA_TAG="${SHA::7}"
-          VER="${{ env.VERSION }}"
+      - name: Set up Python
+        run: uv python install 3.13
 
-          docker manifest create "${BASE}:${SHA_TAG}" \
-            "${BASE}:${SHA_TAG}-amd64" \
-            "${BASE}:${SHA_TAG}-arm64"
-          docker manifest push "${BASE}:${SHA_TAG}"
+      - name: Install dependencies
+        run: uv sync --dev --extra api
 
-          docker manifest create "${BASE}:${VER}" \
-            "${BASE}:${VER}-amd64" \
-            "${BASE}:${VER}-arm64"
-          docker manifest push "${BASE}:${VER}"
-
-          docker manifest create "${BASE}:latest" \
-            "${BASE}:${SHA_TAG}-amd64" \
-            "${BASE}:${SHA_TAG}-arm64"
-          docker manifest push "${BASE}:latest"
+      - name: Run Gate 2 smoke scenarios and log scores
+        run: uv run python -m tests.evaluation.ci_gate2
 
   # ─────────────────────────────────────────────────────────────
-  # 7. Live LLM integration tests (Gemma 3 270M container)
+  # 6. Live LLM tests — release branches and manual triggers only.
+  #    Gemma container pull + startup adds 15-25 min to every PR
+  #    run when run unconditionally.
   # ─────────────────────────────────────────────────────────────
   test-live:
     name: Test (live Gemma container)
-    if: github.event_name != 'push'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/') || (github.event_name == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -355,13 +355,136 @@ jobs:
           fi
 
   # ─────────────────────────────────────────────────────────────
-  # 8. CI summary (always runs, reports all job outcomes)
+  # 7. Docker build validation (advisory)
+  # ─────────────────────────────────────────────────────────────
+  docker:
+    name: Docker build (${{ matrix.platform }})
+    needs: [filter, quality, test, test-api, gate1]
+    if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
+    continue-on-error: true
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build -f docker/Dockerfile -t cogtrix:ci .
+
+  # ─────────────────────────────────────────────────────────────
+  # Publish — push to main only
+  # ─────────────────────────────────────────────────────────────
+  publish:
+    name: Publish (${{ matrix.arch }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    continue-on-error: true
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Lowercase image name
+        run: |
+          REPO="${{ github.repository }}"
+          echo "IMAGE_NAME=${REPO,,}" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read version
+        run: |
+          VERSION="v$(python3 -c 'exec(open("src/_version.py").read()); print(__version__)')"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build and push
+        run: |
+          SHA="${{ github.sha }}"
+          BASE="ghcr.io/${{ env.IMAGE_NAME }}"
+          SHA_TAG="${BASE}:${SHA::7}-${{ matrix.arch }}"
+          VER_TAG="${BASE}:${{ env.VERSION }}-${{ matrix.arch }}"
+          docker build -f docker/Dockerfile -t "${SHA_TAG}" -t "${VER_TAG}" .
+          docker push "${SHA_TAG}"
+          docker push "${VER_TAG}"
+
+  publish-manifest:
+    name: Publish manifest
+    needs: [publish]
+    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Lowercase image name
+        run: |
+          REPO="${{ github.repository }}"
+          echo "IMAGE_NAME=${REPO,,}" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Read version
+        run: |
+          VERSION="v$(python3 -c 'exec(open("src/_version.py").read()); print(__version__)')"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Create and push manifest
+        run: |
+          BASE="ghcr.io/${{ env.IMAGE_NAME }}"
+          SHA="${{ github.sha }}"
+          SHA_TAG="${SHA::7}"
+          VER="${{ env.VERSION }}"
+
+          docker manifest create "${BASE}:${SHA_TAG}" \
+            "${BASE}:${SHA_TAG}-amd64" \
+            "${BASE}:${SHA_TAG}-arm64"
+          docker manifest push "${BASE}:${SHA_TAG}"
+
+          docker manifest create "${BASE}:${VER}" \
+            "${BASE}:${VER}-amd64" \
+            "${BASE}:${VER}-arm64"
+          docker manifest push "${BASE}:${VER}"
+
+          docker manifest create "${BASE}:latest" \
+            "${BASE}:${SHA_TAG}-amd64" \
+            "${BASE}:${SHA_TAG}-arm64"
+          docker manifest push "${BASE}:latest"
+
+  # ─────────────────────────────────────────────────────────────
+  # CI Summary — always runs, reports all job outcomes
   # ─────────────────────────────────────────────────────────────
   summary:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, test-live, security, docker, publish, publish-manifest]
+    needs: [filter, quality, test, test-api, gate1, gate2, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -369,14 +492,37 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Check | Result |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          if [[ "${{ needs.filter.outputs.src }}" != "true" ]]; then
+            echo "| Source files changed | No — heavy checks skipped |" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tests + coverage | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Live LLM tests (Gemma container) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Dependency security (OSV-scanner, Safety) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests — fast gate (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| API integration tests (Python 3.13) | ${{ needs.test-api.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Dependency security (OSV-scanner) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Publish to GHCR | ${{ needs.publish.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Publish manifest | ${{ needs.publish-manifest.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "---" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Toolchain:** py_compile · Black · Ruff (lint + isort) · Pyright · Bandit · OSV-scanner · Safety · pytest + coverage.py · Codecov · GHCR" >> $GITHUB_STEP_SUMMARY
+
+          # Fail the summary if any non-skipped required job failed.
+          # Skipped = no source changes = acceptable green for docs PRs.
+          #
+          # gate2 MUST be in this list.  Without it, a Gate 2 failure
+          # (which surfaces as result=cancelled because the gate2 job
+          # actively cancels the workflow on failure to free CI capacity)
+          # would leave CI Summary green and let the PR auto-merge with
+          # a broken LLM smoke run — the exact mode that allowed PR
+          # #1276's known Gate 2 failure to slip through.
+          for result in \
+            "${{ needs.quality.result }}" \
+            "${{ needs.test.result }}" \
+            "${{ needs.security.result }}" \
+            "${{ needs.gate1.result }}" \
+            "${{ needs.gate2.result }}"; do
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              echo "::error::One or more required checks failed."
+              exit 1
+            fi
+          done

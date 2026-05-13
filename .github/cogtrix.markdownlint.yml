@@ -1,0 +1,50 @@
+# Cogtrix markdownlint configuration.
+# Applied to every tracked markdown file by .github/workflows/ci-docs.yml.
+# The project uses "one line per paragraph" prose style, so the
+# line-length limit is set generously but a hard ceiling still catches
+# pathological cases (tables dumped without column wrapping, etc.).
+
+# MD013: line-length — 400 chars is enough for typical prose
+# paragraphs but flags lines that should have been wrapped or
+# reformatted as tables / code blocks.
+MD013:
+  line_length: 400
+  code_blocks: false
+  tables: false
+  headings: false
+  strict: false
+
+# --- Disabled rules (pre-existing violations in 95+ files) ---
+
+# Formatting style: blanks around lists (409 pre-existing)
+MD032: false
+# Formatting style: blanks around fenced code blocks (208 pre-existing)
+MD031: false
+# Formatting style: fenced code block language specifier (204 pre-existing)
+MD040: false
+# Formatting style: blanks around headings (132 pre-existing)
+MD022: false
+# Formatting style: ordered list prefix style (48 pre-existing)
+MD029: false
+# Formatting style: emphasis used instead of heading (41 pre-existing)
+MD036: false
+# Formatting style: strong/bold marker consistency
+MD050: false
+# Formatting style: no space in emphasis markers
+MD037: false
+# Formatting style: no space in code span
+MD038: false
+# Formatting style: unordered list marker style (dash vs asterisk)
+MD004: false
+# Formatting style: duplicate headings (common in CHANGELOG, ADRs)
+MD024: false
+# Formatting style: trailing punctuation in heading
+MD026: false
+# Formatting style: table column count consistency
+MD056: false
+# Formatting style: link fragment validity
+MD051: false
+# Formatting style: blanks around tables
+MD058: false
+# Formatting style: bare URLs and email addresses
+MD034: false

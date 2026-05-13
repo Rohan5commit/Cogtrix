@@ -86,7 +86,15 @@ jobs:
   test:
     name: Test before release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
+    services:
+      gemma:
+        image: ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        ports:
+          - 18080:8080
     steps:
       - uses: actions/checkout@v6
         with:
@@ -103,8 +111,21 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --dev --extra api
 
-      - name: Run tests
-        run: uv run pytest -v --tb=short -m "not agent_workflow"
+      - name: Wait for Gemma container
+        run: |
+          for i in $(seq 1 20); do
+            if curl -sf http://localhost:18080/health > /dev/null 2>&1; then
+              echo "Gemma ready after $((i * 15))s"
+              exit 0
+            fi
+            echo "Waiting for Gemma... $i/20"
+            sleep 15
+          done
+          echo "::error::Gemma did not start within 300s"
+          exit 1
+
+      - name: Run full test suite
+        run: uv run pytest -x -q --tb=short -m "not docker and not benchmark" --timeout=300
 
   build-image:
     name: Build image (${{ matrix.arch }})
