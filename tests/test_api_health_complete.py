@@ -158,13 +158,9 @@ class TestReadiness:
 
     def test_readiness_503_when_not_ready(self, client, app):
         """When database is unreachable, readiness should return 503."""
-        # Override the engine with a broken connection string
         from unittest.mock import patch
 
         import src.api.routes.health as health_mod
-
-        async def _bad_connect(*a, **kw):
-            raise Exception("simulated DB failure")
 
         with patch.object(health_mod, "engine", None, create=True):
             r = client.get("/api/v1/health/ready")
@@ -257,22 +253,54 @@ class TestReadinessFull:
         assert data["ready"] is True
 
     def test_ready_full_db_failure(self, client, app):
-        """When database is unreachable, ready-full should return 503."""
-        # Patch the sqlalchemy async engine at the import point inside the function
-        from unittest.mock import AsyncMock, patch
+        """When database is unreachable, ready-full should return 503.
 
-        async def _bad_connect(*a, **kw):
-            raise Exception("simulated DB failure")
+        Uses ``MagicMock`` (not ``AsyncMock``) for the engine because
+        SQLAlchemy's ``engine.connect()`` is a synchronous call that
+        returns an async context-manager — only ``__aenter__`` /
+        ``__aexit__`` are awaitable.  ``AsyncMock`` here would make
+        ``connect()`` itself return a coroutine, which ``async with``
+        cannot enter, producing a ``RuntimeWarning: coroutine was never
+        awaited``.  See ``test_engine_mock_uses_magicmock_not_asyncmock``
+        below for the static guard that prevents regression.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
 
-        async_engine_mock = AsyncMock()
-        async_engine_mock.connect.return_value.__aenter__.side_effect = Exception(
-            "simulated DB failure"
+        engine_mock = MagicMock()
+        engine_mock.connect.return_value.__aenter__ = AsyncMock(
+            side_effect=Exception("simulated DB failure")
         )
-        async_engine_mock.connect.return_value.__aexit__.return_value = None
+        engine_mock.connect.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("src.api.db.engine._get_engine", return_value=async_engine_mock):
+        with patch("src.api.db.engine._get_engine", return_value=engine_mock):
             r = client.get("/api/v1/health/ready-full")
             assert r.status_code == 503
+
+    def test_engine_mock_uses_magicmock_not_asyncmock(self) -> None:
+        """Static guard: the engine mock pattern must use MagicMock, not AsyncMock.
+
+        ``AsyncMock`` for the engine variable makes ``engine.connect()``
+        return a coroutine that ``async with`` cannot enter, leaking
+        ``RuntimeWarning: coroutine was never awaited`` at GC time.
+        This scans the source of ``test_ready_full_db_failure`` and
+        fails CI if the anti-pattern reappears.
+        """
+        import inspect
+
+        source = inspect.getsource(self.test_ready_full_db_failure)
+        # Allow AsyncMock to appear (it is legitimately used for
+        # __aenter__ / __aexit__), but the engine variable itself must
+        # be constructed via MagicMock.
+        assert "MagicMock()" in source, (
+            "test_ready_full_db_failure must build the engine mock with "
+            "MagicMock() — using AsyncMock() makes engine.connect() return "
+            "a coroutine and leaks 'coroutine was never awaited'."
+        )
+        assert "engine_mock = AsyncMock()" not in source, (
+            "test_ready_full_db_failure must NOT use AsyncMock() for the "
+            "engine variable — this leaks 'coroutine was never awaited' "
+            "via Python's unraisable hook."
+        )
 
     def test_ready_full_db_ok_field_is_bool(self, client):
         r = client.get("/api/v1/health/ready-full")

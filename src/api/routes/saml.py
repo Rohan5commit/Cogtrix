@@ -215,7 +215,7 @@ async def _provision_user(
             # User belongs to a specific different org — cross-org takeover attempt.
             # Return 422 (not 409) with an opaque message to prevent enumeration.
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"code": "USER_ACCOUNT_CONFLICT", "message": "User account conflict."},
             )
         # User exists but has no org — assign to this org.

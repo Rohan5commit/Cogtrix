@@ -95,7 +95,7 @@ async def record_usage(
         from fastapi import status as _status
 
         raise HTTPException(
-            status_code=_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"code": "VALIDATION_ERROR", "message": "event_type required."},
         )
     repo = UsageRepository(db)
