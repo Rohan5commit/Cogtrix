@@ -48,3 +48,12 @@ MD051: false
 MD058: false
 # Formatting style: bare URLs and email addresses
 MD034: false
+# Formatting style: table column padding/alignment.  Added in
+# markdownlint v0.40 and enabled by default by
+# ``markdownlint-cli2-action@v23`` (was @v19 before PR #1350).  Flags
+# ASCII-table pipes that don't pad each cell to its column's max width.
+# Cogtrix uses "compact" tables throughout (``deploy/grafana/README.md``,
+# ``.github/SECURITY.md``, and 30+ other files) — rendering is identical
+# either way.  Disable to match the existing convention of silencing
+# style-only rules with pre-existing repo-wide violations.
+MD060: false
