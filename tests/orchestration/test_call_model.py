@@ -92,6 +92,7 @@ def _make_node(**overrides: object) -> Any:
         "max_request_tools_noops": 3,
         "sys_msg": None,
         "model_timeout": 120,
+        "model_max_tokens": None,
         "tool_context_limit_pct": 0.5,
         "da_enabled": False,
         "da_report_uncertainty": False,
