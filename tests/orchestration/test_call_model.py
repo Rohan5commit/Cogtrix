@@ -1244,29 +1244,22 @@ class TestGuardTruncatedToolCalls:
         assert result is msg, "exception path must return the original response unchanged"
         assert result.tool_calls
 
-    @pytest.mark.xfail(
-        reason=(
-            "Known limitation of the Tier 2 heuristic: when model_max_tokens "
-            "is set well above completion_tokens (legitimate stop, not "
-            "truncation), the heuristic still fires if completion_tokens "
-            "happens to land on a _COMMON_TOKEN_CAPS value AND args >= 1KB. "
-            "The PR docstring says ``model_max_tokens`` takes precedence "
-            "over the heuristic — but the current implementation only "
-            "checks ``completion_tokens >= model_max_tokens`` for Tier 1; "
-            "the heuristic still runs as ``elif`` when below the cap.  "
-            "Remove this xfail when the heuristic is suppressed for "
-            "completion_tokens significantly below a configured cap."
-        ),
-        strict=False,
-    )
     def test_no_block_when_model_max_higher_than_coincidental_cap(self):
         """Legitimate large response at coincidental cap boundary.
 
         Scenario: model configured with ``max_tokens=8192`` returns a
         legitimate complete response that happens to use exactly 4096
         completion tokens with a 5 KB write_file payload (e.g. a
-        medium-sized config file).  This is a false-positive risk for
-        the current heuristic.
+        medium-sized config file).
+
+        When ``model_max_tokens`` is set, it is treated as the
+        authoritative truncation signal — the Tier 2 power-of-2
+        heuristic is suppressed entirely for providers that expose
+        their cap.  Only Tier 1 (``completion_tokens >=
+        model_max_tokens``) and the ``finish_reason`` checks apply.
+        Eliminates the false-positive where ``completion_tokens=4096``
+        coincidentally matches ``_COMMON_TOKEN_CAPS`` despite being
+        well below the configured ``8192`` cap.
         """
         msg = self._ai_msg(
             [

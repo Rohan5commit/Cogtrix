@@ -160,9 +160,19 @@ def _guard_truncated_tool_calls(
                 um = getattr(response, "usage_metadata", None) or {}
                 completion_tokens = um.get("output_tokens", 0) or 0
 
-            # Check against explicitly configured model max (if available)
-            if model_max_tokens and completion_tokens >= model_max_tokens:
-                truncated = True
+            # When ``model_max_tokens`` is configured, treat it as the
+            # authoritative truncation signal: the power-of-2 heuristic
+            # is meant for providers that don't expose their cap, so
+            # second-guessing a sub-cap response when we already know
+            # the real cap produces false positives (e.g. a legitimate
+            # 4096-token complete response under an 8192-token cap).
+            # When ``model_max_tokens`` is unset, fall back to the
+            # heuristic to cover providers like qwen3-coder via
+            # spark/OpenRouter that always report ``finish_reason=
+            # "tool_calls"`` regardless of truncation.
+            if model_max_tokens:
+                if completion_tokens >= model_max_tokens:
+                    truncated = True
             elif completion_tokens in _COMMON_TOKEN_CAPS:
                 # Only flag heuristically when the tool-call payload is large
                 # enough that a truncation would be consequential.
