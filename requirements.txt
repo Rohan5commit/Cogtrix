@@ -196,7 +196,7 @@ requests==2.33.0
     #   tiktoken
 requests-toolbelt==1.0.0
     # via langsmith
-rich==14.3.3
+rich==15.0.0
     # via cogtrix
 six==1.17.0
     # via python-dateutil
