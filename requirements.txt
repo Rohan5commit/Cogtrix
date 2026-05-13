@@ -130,7 +130,7 @@ openai==2.32.0
     # via
     #   cogtrix
     #   langchain-openai
-orjson==3.11.8
+orjson==3.11.9
     # via
     #   langgraph-sdk
     #   langsmith
