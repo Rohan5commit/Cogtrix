@@ -176,7 +176,7 @@ python-dotenv==1.2.2
     # via
     #   cogtrix
     #   pydantic-settings
-pytz==2026.1.post1
+pytz==2026.2
     # via cogtrix
 pyyaml==6.0.3
     # via
