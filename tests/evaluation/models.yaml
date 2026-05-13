@@ -68,12 +68,23 @@ models:
     provider: deepseek
     display_name: "DeepSeek V3"
     tier: B
-    smoke: true
+    smoke: false
     env_key: DEEPSEEK_API_KEY
     model_id: deepseek-chat
     openrouter_model_id: deepseek/deepseek-chat
     input_price_per_1m: 0.27
     output_price_per_1m: 1.10
+
+  - id: deepseek-v4-flash
+    provider: deepseek
+    display_name: "DeepSeek V4 Flash"
+    tier: B
+    smoke: true
+    env_key: DEEPSEEK_API_KEY
+    model_id: deepseek-v4-flash
+    openrouter_model_id: deepseek/deepseek-v4-flash
+    input_price_per_1m: 0.14
+    output_price_per_1m: 0.28
 
   # ── Alibaba / Qwen ─────────────────────────────────────────────────────────
   - id: qwen3-72b
