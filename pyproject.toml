@@ -42,7 +42,7 @@ dependencies = [
     "prometheus-client~=0.25.0",  # Prometheus metrics export
     # Tools Dependencies
     "python-dateutil~=2.9.0",   # datetime_tool.py
-    "pytz~=2026.1",             # datetime_tool.py (calendar-versioned)
+    "pytz~=2026.2",             # datetime_tool.py (calendar-versioned)
     "ddgs~=9.14.1",             # web_search.py
     "croniter~=6.0",             # cron_tools.py
     "pluggy~=1.6",               # src/plugins/ — tool plugin system
