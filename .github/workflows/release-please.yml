@@ -162,7 +162,18 @@ jobs:
           CHANGELOG_SHA="${{ steps.commit-changelog.outputs.new_sha }}"
           SHA="${LOCKFILE_SHA:-${CHANGELOG_SHA:-$(git rev-parse HEAD)}}"
           REPO="${{ github.repository }}"
-          for context in "Source branch must be next" "Code quality" "Test (Python 3.13)"; do
+          # ``Gate 2 — LLM smoke eval`` is also auto-passed: release PRs only
+          # modify CHANGELOG/version/lockfile and cannot alter LLM behaviour.
+          # The same commits already passed Gate 2 twice before reaching this
+          # PR — once on the PR-to-next that introduced them, and again on the
+          # push-to-main when next merged.  Without this auto-pass, the
+          # required check never starts (GITHUB_TOKEN-created PRs cannot
+          # trigger pull_request events) and the release PR hangs forever.
+          for context in \
+            "Source branch must be next" \
+            "Code quality" \
+            "Test (Python 3.13)" \
+            "Gate 2 — LLM smoke eval"; do
             gh api "repos/${REPO}/statuses/${SHA}" \
               --method POST \
               -f state=success \
