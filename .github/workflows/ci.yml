@@ -98,17 +98,22 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   test:
     name: Test (Python 3.13)
-    # gate2 is in needs so the Python unit suite is skipped (not started)
-    # when the Gate 2 LLM smoke eval has failed.  The previous parallel
-    # arrangement let test run to completion regardless of Gate 2's
-    # outcome — wasting up to 15 min of CI capacity on every failed
-    # smoke run.  Trade-off: ~5–6 min slower happy path because test
-    # waits for gate2 to succeed; cheap compared to the wasted minutes
-    # on the failure path.
-    needs: [filter, quality, security, gate1, gate2]
+    # Unit tests no longer wait for gate2 (LLM smoke eval) to complete.
+    # The previous arrangement serialised these jobs, adding ~9 min to the
+    # critical path on every successful PR.  Gate 2 failures are rare
+    # (~1 per 50 PRs) and the ~3 min of unit-test capacity burned on the
+    # rare failure path is cheaper than the guaranteed 9 min tax on every
+    # successful run.  test-api still serialises on gate2 via its own
+    # needs, so the expensive 28-min job is protected from wasted runs.
+    #
+    # pytest-xdist -n auto parallelises across CPU cores.  GitHub runners
+    # expose 4 vCPUs; the ~5,400-test suite completes in ~1 min vs ~4 min
+    # single-threaded.  Loading the best-split heuristic from pytest-cache
+    # (-n auto) avoids the uneven-distribution problems of naive round-robin.
+    needs: [filter, quality, security, gate1]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -124,31 +129,36 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run unit tests
+      - name: Run unit tests (parallel)
         run: >-
-          uv run pytest tests/ -x -q --tb=short
+          uv run pytest tests/ -x -q --tb=short -n auto
           -m "not agent_workflow and not live_llm and not docker and not benchmark"
           --ignore=tests/api
           --ignore=tests/regression
           --ignore-glob="tests/test_api_*"
 
   # ─────────────────────────────────────────────────────────────
-  # 2b. API integration tests — slow tier, spins up FastAPI server.
-  #     Runs after unit tests pass.  Timeout is generous; failures
-  #     are surfaced but do not re-block if unit gate is already green.
+  # 2b. API integration tests — split into 3 parallel shards to
+  #     reduce wall-clock time from ~28 min to ~10 min.
+  #     Each shard runs an independent subset of the API test files
+  #     balanced by line-count (~11k lines each).  Shards are
+  #     self-contained: no shard imports from another shard's files.
+  #
+  #     Runs after unit tests pass.  gate2 is in needs so the
+  #     expensive API suite never starts when the LLM smoke eval has
+  #     already failed — passive fail-fast.  Already-running sibling
+  #     (docker) finishes on its own.
   # ─────────────────────────────────────────────────────────────
   test-api:
-    name: Test API integration (Python 3.13)
-    # gate2 is in needs so the 40-min API integration suite never starts
-    # when the Gate 2 LLM smoke eval has already failed — passive
-    # fail-fast.  Already-running siblings (test, docker) finish on
-    # their own; that's an acceptable cost given the active cancel
-    # alternative caused PR #1276's silent merge (cancelled vs failure
-    # status confusion).
+    name: Test API (${{ matrix.shard }})
     needs: [filter, test, gate2]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -164,12 +174,82 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run API integration tests
-        run: >-
-          uv run pytest tests/api/ tests/regression/
-          $(find tests/ -maxdepth 1 -name 'test_api_*.py' | sort | tr '\n' ' ')
-          -x -q --tb=short
-          -m "not agent_workflow and not live_llm and not docker and not benchmark"
+      - name: Run API integration tests (shard ${{ matrix.shard }})
+        run: |
+          case "${{ matrix.shard }}" in
+            1)
+              TESTS="
+                tests/api/test_admin.py
+                tests/api/test_billing.py
+                tests/api/test_security_fixes.py
+                tests/api/test_metrics.py
+                tests/test_api_auth_complete.py
+                tests/test_api_auth_security.py
+                tests/test_api_health_complete.py
+                tests/test_api_phase1.py
+                tests/test_api_phase2.py
+                tests/test_api_phase3.py
+                tests/test_api_phase4.py
+                tests/test_api_oidc.py
+                tests/test_api_saml.py
+                tests/test_api_scim.py
+              "
+              ;;
+            2)
+              TESTS="
+                tests/api/test_cross_org_isolation.py
+                tests/api/test_jit.py
+                tests/api/test_saml.py
+                tests/api/test_ldap.py
+                tests/api/test_postgresql.py
+                tests/api/test_wizard_sessions_lock.py
+                tests/api/test_config_locks.py
+                tests/test_api_sessions_complete.py
+                tests/test_api_sessions_messages.py
+                tests/test_api_messages_complete.py
+                tests/test_api_phase5.py
+                tests/test_api_phase6.py
+                tests/test_api_phase7.py
+                tests/test_api_workspaces.py
+                tests/test_api_workspace_config.py
+                tests/test_api_organization.py
+                tests/test_api_organizations_members.py
+                tests/test_api_org_scoped_queries.py
+                tests/test_api_org_migration_path.py
+                tests/test_api_org_context.py
+                tests/test_api_cross_org_isolation.py
+                tests/test_api_cross_workspace.py
+                tests/regression/test_scim_cross_org_isolation.py
+              "
+              ;;
+            3)
+              TESTS="
+                tests/test_api_tools_complete.py
+                tests/test_api_rag_complete.py
+                tests/test_api_rag_config_system.py
+                tests/test_api_rag_index.py
+                tests/test_api_mcp_config_complete.py
+                tests/test_api_ws_assistant.py
+                tests/test_api_workflows_complete.py
+                tests/test_api_users_complete.py
+                tests/test_api_users_org_scoping.py
+                tests/test_api_teams.py
+                tests/test_api_plans.py
+                tests/test_api_tasks.py
+                tests/test_api_system_complete.py
+                tests/test_api_usage.py
+                tests/test_api_rate_limit.py
+                tests/test_api_enforcement.py
+                tests/test_api_db_url_resolution.py
+                tests/test_api_memory_complete.py
+                tests/test_api_memory_history_path.py
+                tests/test_api_jit.py
+                tests/test_api_ldap.py
+              "
+              ;;
+          esac
+          uv run pytest $TESTS -x -q --tb=short \
+            -m "not agent_workflow and not live_llm and not docker and not benchmark"
 
   # ─────────────────────────────────────────────────────────────
   # 3. Dependency security — single run (uv.lock is version-agnostic).

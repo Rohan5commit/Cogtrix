@@ -185,9 +185,9 @@ def test_run_gate2_smoke_judge_cannot_rescue_partial_completion(monkeypatch) -> 
         emit=logs.append,
     )
 
-    assert exit_code == 1, (
-        "Partial completion must fail the gate even with a perfect judge score; " f"logs={logs}"
-    )
+    assert (
+        exit_code == 1
+    ), f"Partial completion must fail the gate even with a perfect judge score; logs={logs}"
     # The PARTIAL_COMPLETION diagnostic line must be emitted so CI logs are
     # actionable when the gate flips from previously-passing to failing.
     assert any(
@@ -249,9 +249,9 @@ def test_run_gate2_smoke_retries_on_empty_response_flake(monkeypatch) -> None:
         emit=logs.append,
     )
 
-    assert call_count["n"] == 2, (
-        f"Expected one retry after empty-response flake; got n={call_count['n']}. " f"Logs: {logs}"
-    )
+    assert (
+        call_count["n"] == 2
+    ), f"Expected one retry after empty-response flake; got n={call_count['n']}. Logs: {logs}"
     assert exit_code == 0, f"Empty-response flake should retry and pass; logs={logs}"
     assert any(
         "RETRY" in line and "empty_response" in line.lower() for line in logs
@@ -542,16 +542,18 @@ def test_gate2_job_does_not_self_cancel_workflow() -> None:
 
 
 def test_test_job_depends_on_gate2() -> None:
-    """The Python unit-test job must wait for Gate 2 to succeed.
+    """jobs.test no longer waits for gate2 — the trade-off has been re-evaluated.
 
-    Without this dependency, ``test`` runs in parallel with ``gate2``
-    and burns up to 15 min of CI minutes on every failed smoke run.
-    Making ``test`` depend on ``gate2`` causes test to be skipped
-    (never started) when Gate 2 fails — saving the wasted minutes
-    at the cost of ~5–6 min slower happy path.
+    **Original rationale (PR #1277):** Making ``test`` depend on ``gate2``
+    prevented wasted CI capacity on the 1-in-50 PRs where Gate 2 fails,
+    at a cost of ~5–6 min slower happy path.
 
-    A future edit that drops gate2 from test's needs (returning to
-    parallel execution) will fail this guard and prompt a re-eval.
+    **Current rationale (PR #1377):** Gate 2 failures are rare (~2 % of PRs).
+    The guaranteed 9-min tax on every successful run is more expensive
+    than the occasional 3-min unit-test burn on the failure path.
+    ``test-api`` still serialises on ``gate2``, protecting the expensive
+    28-min API suite.  ``test`` (now ~1 min with xdist) runs in parallel
+    with ``gate2`` so the critical path is: gate2 → test-api.
     """
     import yaml
 
@@ -562,13 +564,12 @@ def test_test_job_depends_on_gate2() -> None:
     assert test_job is not None, "ci.yml has no jobs.test — workflow refactor broke this test"
 
     needs = test_job.get("needs", [])
-    # ``needs`` may be a single string or a list — normalise to list.
     if isinstance(needs, str):
         needs = [needs]
-    assert "gate2" in needs, (
-        f"jobs.test.needs is {needs!r} — gate2 must be in this list so "
-        "the unit suite is skipped when Gate 2 fails.  See PR #1277 / the "
-        "May 2026 silent merge for why parallel execution was abandoned."
+    assert "gate2" not in needs, (
+        f"jobs.test.needs is {needs!r} — test was intentionally decoupled from "
+        "gate2 in PR #1377.  See the re-evaluated trade-off comment above.  "
+        "If you are restoring this dependency, update this test to match."
     )
 
 
