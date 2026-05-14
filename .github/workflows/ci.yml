@@ -73,7 +73,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Syntax check
         run: uv run python -m compileall -q src/ tests/ cogtrix.py
@@ -129,7 +129,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: |
@@ -293,7 +293,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run API integration tests (shard ${{ matrix.shard }})
         run: |
@@ -414,7 +414,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run Gate 1 critical scenarios
         run: uv run pytest tests/quality/ -m "critical" -q
@@ -487,7 +487,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run Gate 2 smoke scenarios and log scores
         run: uv run python -m tests.evaluation.ci_gate2
@@ -526,7 +526,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Wait for Gemma container
         run: |
