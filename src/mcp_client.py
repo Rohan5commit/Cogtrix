@@ -709,7 +709,8 @@ class MCPManager:
             _log = get_logger()
 
             def _exception_handler(
-                loop: asyncio.AbstractEventLoop, context: dict  # type: ignore[type-arg]
+                loop: asyncio.AbstractEventLoop,
+                context: dict,  # type: ignore[type-arg]
             ) -> None:
                 exc = context.get("exception")
                 if isinstance(
@@ -832,11 +833,13 @@ class MCPManager:
         self._ensure_loop()
         with self._loop_lock:
             loop = self._loop
-        # Guard against the loop being closed between _ensure_loop() releasing
-        # the lock and this acquisition (e.g. close_all() running concurrently).
-        if loop is None or loop.is_closed():
-            raise RuntimeError("MCP event loop is not running or has been closed")
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
+            if loop is None or loop.is_closed():
+                # close_all() has already run — no work can be scheduled.
+                # Explicitly close the coroutine to prevent
+                # "RuntimeWarning: coroutine was never awaited" at GC.
+                coro.close()
+                raise RuntimeError("MCP event loop is not running or has been closed")
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
         try:
             return future.result(timeout=timeout)
         except TimeoutError:
@@ -878,8 +881,7 @@ class MCPManager:
                 # actual error (e.g. FileNotFoundError) rather than the wrapper.
                 cause: BaseException = exc
                 while (
-                    hasattr(cause, "__exceptions__")
-                    and cause.__exceptions__  # type: ignore[union-attr]
+                    hasattr(cause, "__exceptions__") and cause.__exceptions__  # type: ignore[union-attr]
                 ):
                     cause = cause.__exceptions__[0]  # type: ignore[union-attr]
 
