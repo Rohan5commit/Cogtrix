@@ -133,7 +133,6 @@ jobs:
 
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: |
-          MARKERS="-m \"not agent_workflow and not live_llm and not docker and not benchmark\""
           case "${{ matrix.shard }}" in
             1)
               TESTS="
@@ -253,7 +252,8 @@ jobs:
               "
               ;;
           esac
-          uv run pytest $TESTS -x -q --tb=short -n auto $MARKERS \
+          uv run pytest $TESTS -x -q --tb=short -n auto \
+            -m "not agent_workflow and not live_llm and not docker and not benchmark" \
             --ignore=tests/api \
             --ignore=tests/regression \
             --ignore-glob="tests/test_api_*"
