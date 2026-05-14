@@ -96,15 +96,15 @@ jobs:
   #     by count and size (~70 files, ~1.1 MB per shard).
   #     pytest-xdist -n auto parallelises within each shard.
   # ─────────────────────────────────────────────────────────────
-  test:
-    name: Test (${{ matrix.shard }})
+  unit-tests:
+    name: Unit tests — shard ${{ matrix.shard }}
     # Unit tests no longer wait for gate2 (LLM smoke eval) to complete.
     # The previous arrangement serialised these jobs, adding ~9 min to the
     # critical path on every successful PR.  Gate 2 failures are rare
     # (~1 per 50 PRs) and the ~3 min of unit-test capacity burned on the
     # rare failure path is cheaper than the guaranteed 9 min tax on every
     # successful run.  test-api still serialises on gate2 via its own
-    # needs, so the expensive 28-min job is protected from wasted runs.
+    # needs, so the expensive API suite is protected from wasted runs.
     #
     # pytest-xdist -n auto parallelises across CPU cores.  GitHub runners
     # expose 4 vCPUs; each shard's ~2,000-test subset completes in <1 min.
@@ -115,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [A, B, C]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -134,7 +134,7 @@ jobs:
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: |
           case "${{ matrix.shard }}" in
-            1)
+            A)
               TESTS="
                 tests/analysis/
                 tests/assistant/
@@ -157,7 +157,7 @@ jobs:
                 tests/test_campaigns.py
               "
               ;;
-            2)
+            B)
               TESTS="
                 tests/test_clarification_and_pac.py
                 tests/test_cli_system_prompt.py
@@ -216,7 +216,7 @@ jobs:
                 tests/test_round5_bugfixes.py
               "
               ;;
-            3)
+            C)
               TESTS="
                 tests/test_round6_regressions.py
                 tests/test_round9_bugfixes.py
@@ -270,16 +270,16 @@ jobs:
   #     already failed — passive fail-fast.  Already-running sibling
   #     (docker) finishes on its own.
   # ─────────────────────────────────────────────────────────────
-  test-api:
-    name: Test API (${{ matrix.shard }})
-    needs: [filter, test, gate2]
+  api-tests:
+    name: API tests — shard ${{ matrix.shard }}
+    needs: [filter, unit-tests, gate2]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [A, B, C]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -298,7 +298,7 @@ jobs:
       - name: Run API integration tests (shard ${{ matrix.shard }})
         run: |
           case "${{ matrix.shard }}" in
-            1)
+            A)
               TESTS="
                 tests/api/test_admin.py
                 tests/api/test_billing.py
@@ -316,7 +316,7 @@ jobs:
                 tests/test_api_scim.py
               "
               ;;
-            2)
+            B)
               TESTS="
                 tests/api/test_cross_org_isolation.py
                 tests/api/test_jit.py
@@ -343,7 +343,7 @@ jobs:
                 tests/regression/test_scim_cross_org_isolation.py
               "
               ;;
-            3)
+            C)
               TESTS="
                 tests/test_api_tools_complete.py
                 tests/test_api_rag_complete.py
@@ -435,7 +435,7 @@ jobs:
     # Now we let the job exit with conclusion=failure (default), which
     # both branch protection and CI Summary aggregation handle
     # uniformly.  Sibling fail-fast is preserved passively: test-api
-    # has needs: [filter, test, gate2] so it never starts after a Gate
+    # has needs: [filter, unit-tests, gate2] so it never starts after a Gate
     # 2 failure.  A few parallel-job minutes (test, docker) may still
     # burn — cheap on free CI compared to the cost of a silent merge.
     if: >
@@ -547,7 +547,7 @@ jobs:
       - name: Dump Gemma container logs (on failure)
         if: failure()
         run: |
-          CONTAINER_ID=$(docker ps -a --filter "ancestor=ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest" -q | head -1)
+          CONTAINER_ID=$(docker ps -a --filter "ancestor=ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest" -q | head -A)
           if [ -n "$CONTAINER_ID" ]; then
             echo "=== Gemma container logs ==="
             docker logs "$CONTAINER_ID" 2>&1 | tail -100
@@ -560,7 +560,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   docker:
     name: Docker build (${{ matrix.platform }})
-    needs: [filter, quality, test, test-api, gate1]
+    needs: [filter, quality, unit-tests, api-tests, gate1]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     continue-on-error: true
     strategy:
@@ -685,7 +685,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [filter, quality, test, test-api, gate1, gate2, test-live, security, docker, publish, publish-manifest]
+    needs: [filter, quality, unit-tests, api-tests, gate1, gate2, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -697,8 +697,8 @@ jobs:
             echo "| Source files changed | No — heavy checks skipped |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Unit tests — fast gate (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| API integration tests (Python 3.13) | ${{ needs.test-api.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests — shard ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| API tests — shard ${{ needs.api-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -718,7 +718,7 @@ jobs:
           # #1276's known Gate 2 failure to slip through.
           for result in \
             "${{ needs.quality.result }}" \
-            "${{ needs.test.result }}" \
+            "${{ needs.unit-tests.result }}" \
             "${{ needs.security.result }}" \
             "${{ needs.gate1.result }}" \
             "${{ needs.gate2.result }}"; do

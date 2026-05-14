@@ -560,14 +560,14 @@ def test_test_job_depends_on_gate2() -> None:
     ci_yml = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
     workflow = yaml.safe_load(ci_yml.read_text())
 
-    test_job = workflow.get("jobs", {}).get("test")
-    assert test_job is not None, "ci.yml has no jobs.test — workflow refactor broke this test"
+    test_job = workflow.get("jobs", {}).get("unit-tests")
+    assert test_job is not None, "ci.yml has no jobs.unit-tests — workflow refactor broke this test"
 
     needs = test_job.get("needs", [])
     if isinstance(needs, str):
         needs = [needs]
     assert "gate2" not in needs, (
-        f"jobs.test.needs is {needs!r} — test was intentionally decoupled from "
+        f"jobs.unit-tests.needs is {needs!r} — unit-tests was intentionally decoupled from "
         "gate2 in PR #1377.  See the re-evaluated trade-off comment above.  "
         "If you are restoring this dependency, update this test to match."
     )
