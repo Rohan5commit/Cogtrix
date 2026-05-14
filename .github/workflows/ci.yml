@@ -42,7 +42,7 @@ jobs:
 
           BASE="${{ github.event.pull_request.base.sha }}"
           if git diff --name-only "${BASE}...HEAD" 2>/dev/null \
-              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock)'; then
+              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock|\.github/workflows/)'; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           else
             echo "src=false" >> "$GITHUB_OUTPUT"
