@@ -91,13 +91,13 @@ jobs:
         run: uv run bandit -r src/ cogtrix.py -c pyproject.toml -ll
 
   # ─────────────────────────────────────────────────────────────
-  # 2a. Unit tests — fast tier, no API server spinups.
-  #     Excludes test_api_*.py, tests/api/, tests/regression/ and
-  #     benchmark tests.  Completes in ~3 min on GitHub runners.
-  #     This is the primary broken-or-not indicator.
+  # 2a. Unit tests — split into 3 parallel shards for faster
+  #     failure feedback (~1 min vs ~3 min).  Files are balanced
+  #     by count and size (~70 files, ~1.1 MB per shard).
+  #     pytest-xdist -n auto parallelises within each shard.
   # ─────────────────────────────────────────────────────────────
   test:
-    name: Test (Python 3.13)
+    name: Test (${{ matrix.shard }})
     # Unit tests no longer wait for gate2 (LLM smoke eval) to complete.
     # The previous arrangement serialised these jobs, adding ~9 min to the
     # critical path on every successful PR.  Gate 2 failures are rare
@@ -107,13 +107,15 @@ jobs:
     # needs, so the expensive 28-min job is protected from wasted runs.
     #
     # pytest-xdist -n auto parallelises across CPU cores.  GitHub runners
-    # expose 4 vCPUs; the ~5,400-test suite completes in ~1 min vs ~4 min
-    # single-threaded.  Loading the best-split heuristic from pytest-cache
-    # (-n auto) avoids the uneven-distribution problems of naive round-robin.
+    # expose 4 vCPUs; each shard's ~2,000-test subset completes in <1 min.
     needs: [filter, quality, security, gate1]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -129,13 +131,132 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run unit tests (parallel)
-        run: >-
-          uv run pytest tests/ -x -q --tb=short -n auto
-          -m "not agent_workflow and not live_llm and not docker and not benchmark"
-          --ignore=tests/api
-          --ignore=tests/regression
-          --ignore-glob="tests/test_api_*"
+      - name: Run unit tests (shard ${{ matrix.shard }})
+        run: |
+          MARKERS="-m \"not agent_workflow and not live_llm and not docker and not benchmark\""
+          case "${{ matrix.shard }}" in
+            1)
+              TESTS="
+                tests/analysis/
+                tests/assistant/
+                tests/auth/
+                tests/bench/
+                tests/evaluation/test_
+                tests/memory/
+                tests/orchestration/
+                tests/quality/
+                tests/reflection/
+                tests/research/
+                tests/test_adr0052_integration.py
+                tests/test_agent_
+                tests/test_assistant_
+                tests/test_async_cancellation.py
+                tests/test_atomic_write.py
+                tests/test_audit.py
+                tests/test_bug
+                tests/test_calendar_tools.py
+                tests/test_campaigns.py
+              "
+              ;;
+            2)
+              TESTS="
+                tests/test_clarification_and_pac.py
+                tests/test_cli_system_prompt.py
+                tests/test_compression
+                tests/test_config_safe_int.py
+                tests/test_confirmation_panel.py
+                tests/test_context_
+                tests/test_cron_tools.py
+                tests/test_data_dir.py
+                tests/test_deepseek_provider.py
+                tests/test_deferral.py
+                tests/test_delegate_prompt_injection.py
+                tests/test_discord_channel.py
+                tests/test_docker_
+                tests/test_email_tools.py
+                tests/test_engine_lifecycle.py
+                tests/test_escape_monitor.py
+                tests/test_execution_settings.py
+                tests/test_expand_at_references.py
+                tests/test_forge_bugfix_regression.py
+                tests/test_gemma_integration.py
+                tests/test_generate_tests_tool.py
+                tests/test_github_tools.py
+                tests/test_goal_tracker.py
+                tests/test_google_provider.py
+                tests/test_graceful_shutdown.py
+                tests/test_graph_repair_persistence.py
+                tests/test_greeting_regression.py
+                tests/test_help_borders.py
+                tests/test_import_hygiene.py
+                tests/test_input_
+                tests/test_ldap_pool.py
+                tests/test_logging_config.py
+                tests/test_man_pages.py
+                tests/test_mcp_client
+                tests/test_memory_
+                tests/test_message_buffer.py
+                tests/test_milestone_progress.py
+                tests/test_mode_selector.py
+                tests/test_model_resolution.py
+                tests/test_new_features.py
+                tests/test_ownership_classifier.py
+                tests/test_phantom_
+                tests/test_pinned_tools_and_rag.py
+                tests/test_plugin_loader.py
+                tests/test_poller_adaptive.py
+                tests/test_prompt_pipeline.py
+                tests/test_provider_
+                tests/test_query_complexity.py
+                tests/test_rag.py
+                tests/test_redis_sessions.py
+                tests/test_registry.py
+                tests/test_regression_
+                tests/test_repair_tool_message_pairs.py
+                tests/test_research_delegate_auto.py
+                tests/test_round5_bugfixes.py
+              "
+              ;;
+            3)
+              TESTS="
+                tests/test_round6_regressions.py
+                tests/test_round9_bugfixes.py
+                tests/test_safety.py
+                tests/test_scheduler_auth.py
+                tests/test_self_improving_loop_features.py
+                tests/test_session_
+                tests/test_setup_wizard.py
+                tests/test_shell_path_traversal.py
+                tests/test_silent_mode.py
+                tests/test_slack_channel.py
+                tests/test_slash_
+                tests/test_spinner
+                tests/test_sprint
+                tests/test_starlette_deprecations.py
+                tests/test_stats_footer.py
+                tests/test_task_
+                tests/test_telegram_polling.py
+                tests/test_telemetry.py
+                tests/test_testforge_
+                tests/test_theme.py
+                tests/test_threadpool_timeout_regression.py
+                tests/test_tier_cache.py
+                tests/test_tool_panels.py
+                tests/test_tools_ready_gate.py
+                tests/test_turns.py
+                tests/test_verbosity.py
+                tests/test_warning_filters.py
+                tests/test_whatsapp_
+                tests/test_wizard_
+                tests/test_workflows.py
+                tests/tools/
+              "
+              ;;
+          esac
+          uv run pytest $TESTS -x -q --tb=short -n auto $MARKERS \
+            --ignore=tests/api \
+            --ignore=tests/regression \
+            --ignore-glob="tests/test_api_*"
 
   # ─────────────────────────────────────────────────────────────
   # 2b. API integration tests — split into 3 parallel shards to
