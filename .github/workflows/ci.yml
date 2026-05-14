@@ -140,19 +140,19 @@ jobs:
                 tests/assistant/
                 tests/auth/
                 tests/bench/
-                tests/evaluation/test_
+                tests/evaluation/test_*
                 tests/memory/
                 tests/orchestration/
                 tests/quality/
                 tests/reflection/
                 tests/research/
                 tests/test_adr0052_integration.py
-                tests/test_agent_
-                tests/test_assistant_
+                tests/test_agent_*
+                tests/test_assistant_*
                 tests/test_async_cancellation.py
                 tests/test_atomic_write.py
                 tests/test_audit.py
-                tests/test_bug
+                tests/test_bug*
                 tests/test_calendar_tools.py
                 tests/test_campaigns.py
               "
@@ -161,17 +161,17 @@ jobs:
               TESTS="
                 tests/test_clarification_and_pac.py
                 tests/test_cli_system_prompt.py
-                tests/test_compression
+                tests/test_compression*
                 tests/test_config_safe_int.py
                 tests/test_confirmation_panel.py
-                tests/test_context_
+                tests/test_context_*
                 tests/test_cron_tools.py
                 tests/test_data_dir.py
                 tests/test_deepseek_provider.py
                 tests/test_deferral.py
                 tests/test_delegate_prompt_injection.py
                 tests/test_discord_channel.py
-                tests/test_docker_
+                tests/test_docker_*
                 tests/test_email_tools.py
                 tests/test_engine_lifecycle.py
                 tests/test_escape_monitor.py
@@ -188,29 +188,29 @@ jobs:
                 tests/test_greeting_regression.py
                 tests/test_help_borders.py
                 tests/test_import_hygiene.py
-                tests/test_input_
+                tests/test_input_*
                 tests/test_ldap_pool.py
                 tests/test_logging_config.py
                 tests/test_man_pages.py
-                tests/test_mcp_client
-                tests/test_memory_
+                tests/test_mcp_client*
+                tests/test_memory_*
                 tests/test_message_buffer.py
                 tests/test_milestone_progress.py
                 tests/test_mode_selector.py
                 tests/test_model_resolution.py
                 tests/test_new_features.py
                 tests/test_ownership_classifier.py
-                tests/test_phantom_
+                tests/test_phantom_*
                 tests/test_pinned_tools_and_rag.py
                 tests/test_plugin_loader.py
                 tests/test_poller_adaptive.py
                 tests/test_prompt_pipeline.py
-                tests/test_provider_
+                tests/test_provider_*
                 tests/test_query_complexity.py
                 tests/test_rag.py
                 tests/test_redis_sessions.py
                 tests/test_registry.py
-                tests/test_regression_
+                tests/test_regression_*
                 tests/test_repair_tool_message_pairs.py
                 tests/test_research_delegate_auto.py
                 tests/test_round5_bugfixes.py
@@ -223,20 +223,20 @@ jobs:
                 tests/test_safety.py
                 tests/test_scheduler_auth.py
                 tests/test_self_improving_loop_features.py
-                tests/test_session_
+                tests/test_session_*
                 tests/test_setup_wizard.py
                 tests/test_shell_path_traversal.py
                 tests/test_silent_mode.py
                 tests/test_slack_channel.py
-                tests/test_slash_
-                tests/test_spinner
-                tests/test_sprint
+                tests/test_slash_*
+                tests/test_spinner*
+                tests/test_sprint*
                 tests/test_starlette_deprecations.py
                 tests/test_stats_footer.py
-                tests/test_task_
+                tests/test_task_*
                 tests/test_telegram_polling.py
                 tests/test_telemetry.py
-                tests/test_testforge_
+                tests/test_testforge_*
                 tests/test_theme.py
                 tests/test_threadpool_timeout_regression.py
                 tests/test_tier_cache.py
@@ -245,8 +245,8 @@ jobs:
                 tests/test_turns.py
                 tests/test_verbosity.py
                 tests/test_warning_filters.py
-                tests/test_whatsapp_
-                tests/test_wizard_
+                tests/test_whatsapp_*
+                tests/test_wizard_*
                 tests/test_workflows.py
                 tests/tools/
               "
