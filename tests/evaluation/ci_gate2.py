@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from functools import partial
 from typing import Any
@@ -229,6 +230,79 @@ def _try_run_with_key(
 _flushing_print: Callable[..., None] = partial(print, flush=True)
 
 
+def _run_single_pair(
+    scenario: EvalScenario,
+    model: ModelConfig,
+    candidate_keys: tuple[tuple[str, str], ...],
+    judge_model: str,
+) -> tuple[EvalScenario, ModelConfig, bool, list[str]]:
+    """Run one scenario-model pair and return its result with buffered logs.
+
+    All ``emit()`` calls are captured into a list so the caller can emit
+    them serially after all parallel futures complete — avoiding
+    interleaved CI log output.  The returned bool is the
+    ``_final_passed`` value for this pair.
+    """
+    log_lines: list[str] = []
+
+    def _emit(line: str) -> None:
+        log_lines.append(line)
+
+    # Try each candidate key in order until one works.
+    result: EvalResult | None = None
+    for key in candidate_keys:
+        eligible = _eligible_models([model], key)
+        if not eligible:
+            _emit(f"[gate2] SKIP {scenario.id}__{model.id} (key {key[0]} cannot reach this model)")
+            continue
+        result = _try_run_with_key(scenario, model, key, _emit)
+        if result is not None:
+            break  # key worked — use it
+
+    if result is None:
+        _emit(f"[gate2] SKIP {scenario.id}__{model.id} (all keys exhausted or ineligible)")
+        return scenario, model, True, log_lines  # skip = not a failure
+
+    score = score_result(scenario, result, judge_model=judge_model)
+    final_passed = _final_passed(scenario, result, score)
+    cost_ceiling_breached = _cost_ceiling_breached(scenario, result)
+
+    _emit(
+        "[gate2] "
+        f"{scenario.id}__{model.id} "
+        f"passed={final_passed} "
+        f"score={score:.2f} "
+        f"completion={result.task_completion} "
+        f"tools={len(result.tool_calls_made)} "
+        f"turns={result.turns_used} "
+        f"cost_usd={result.actual_cost_usd:.4f} "
+        f"budget_usd={scenario.budget_usd_estimate:.4f} "
+        f"error={result.error or 'none'}"
+    )
+    if not result.task_completion:
+        missing = sorted(set(result.tool_calls_required) - set(result.tool_calls_made))
+        _emit(
+            f"[gate2]   PARTIAL_COMPLETION "
+            f"rate={result.tool_selection_rate:.0f}% "
+            f"missing_required_tools={missing}"
+        )
+    if cost_ceiling_breached:
+        _emit(
+            f"[gate2]   COST_CEILING "
+            f"actual_usd={result.actual_cost_usd:.4f} > "
+            f"{_COST_CEILING_MULTIPLIER}× "
+            f"budget_usd={scenario.budget_usd_estimate:.4f}"
+        )
+    if not final_passed:
+        _final_text = (result.final_response or "").strip()
+        if len(_final_text) > 600:
+            _final_text = _final_text[:600] + " …[truncated]"
+        _emit(f"[gate2]   tools_called={result.tool_calls_made or '[]'}")
+        _emit(f"[gate2]   final_response={_final_text!r}")
+
+    return scenario, model, final_passed, log_lines
+
+
 def run_gate2_smoke(
     scenarios: list[EvalScenario] | None = None,
     models: list[ModelConfig] | None = None,
@@ -266,67 +340,43 @@ def run_gate2_smoke(
         emit("[gate2] SKIP — no API key set in priority order: " + ", ".join(_KEY_PRIORITY))
         return 0
 
-    any_failures = False
-
+    # Build the full work list: all (scenario, model) pairs to run.
+    work_items: list[tuple[EvalScenario, ModelConfig]] = []
     for scenario in smoke_scenarios:
         for model in all_smoke_models:
-            # Try each candidate key in order until one works.
-            result: EvalResult | None = None
-            for key in candidate_keys:
-                eligible = _eligible_models([model], key)
-                if not eligible:
-                    emit(
-                        f"[gate2] SKIP {scenario.id}__{model.id} (key {key[0]} cannot reach this model)"
-                    )
-                    continue
-                result = _try_run_with_key(scenario, model, key, emit)
-                if result is not None:
-                    break  # key worked — use it
+            work_items.append((scenario, model))
 
-            if result is None:
-                emit(f"[gate2] SKIP {scenario.id}__{model.id} (all keys exhausted or ineligible)")
-                continue
+    # Max concurrent LLM calls.  4 workers means up to 8 concurrent API
+    # calls when judge scoring is included (1 scenario run + 1 judge call
+    # per worker).  This stays within OpenRouter's free-tier concurrency
+    # limits while cutting wall-clock time ~4×.  The retry-on-429 logic
+    # in _try_run_with_key catches any transient rate-limit backpressure.
+    _MAX_WORKERS = 4
 
-            score = score_result(scenario, result, judge_model=judge_model)
-            # Strict gate: structural completion AND judge approval AND
-            # within cost ceiling AND no transport error.  See _final_passed
-            # for the rationale (issue #1268).
-            final_passed = _final_passed(scenario, result, score)
-            cost_ceiling_breached = _cost_ceiling_breached(scenario, result)
-
-            emit(
-                "[gate2] "
-                f"{scenario.id}__{model.id} "
-                f"passed={final_passed} "
-                f"score={score:.2f} "
-                f"completion={result.task_completion} "
-                f"tools={len(result.tool_calls_made)} "
-                f"turns={result.turns_used} "
-                f"cost_usd={result.actual_cost_usd:.4f} "
-                f"budget_usd={scenario.budget_usd_estimate:.4f} "
-                f"error={result.error or 'none'}"
+    # Phase 1: run all scenario/model pairs in parallel, collecting
+    # emitted log lines into per-future buffers to avoid interleaving.
+    # Each future returns (scenario, model, final_passed, log_lines).
+    futures: dict[Any, tuple[EvalScenario, ModelConfig]] = {}
+    with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as executor:
+        for scenario, model in work_items:
+            future = executor.submit(
+                _run_single_pair,
+                scenario,
+                model,
+                tuple(candidate_keys),
+                judge_model,
             )
-            if not result.task_completion:
-                missing = sorted(set(result.tool_calls_required) - set(result.tool_calls_made))
-                emit(
-                    f"[gate2]   PARTIAL_COMPLETION rate={result.tool_selection_rate:.0f}% "
-                    f"missing_required_tools={missing}"
-                )
-            if cost_ceiling_breached:
-                emit(
-                    f"[gate2]   COST_CEILING actual_usd={result.actual_cost_usd:.4f} > "
-                    f"{_COST_CEILING_MULTIPLIER}× budget_usd={scenario.budget_usd_estimate:.4f}"
-                )
+            futures[future] = (scenario, model)
+
+        # Phase 2: drain futures as they complete and emit logs serially
+        # so CI output is deterministic and readable.
+        any_failures = False
+        for future in as_completed(futures):
+            _, _, final_passed, log_lines = future.result()
+            for line in log_lines:
+                emit(line)
             if not final_passed:
                 any_failures = True
-                # On failure, emit the final response (truncated) and the
-                # actual tool calls made so the failure is diagnosable from
-                # CI logs alone, without needing to re-run locally.
-                _final_text = (result.final_response or "").strip()
-                if len(_final_text) > 600:
-                    _final_text = _final_text[:600] + " …[truncated]"
-                emit(f"[gate2]   tools_called={result.tool_calls_made or '[]'}")
-                emit(f"[gate2]   final_response={_final_text!r}")
 
     return 1 if any_failures else 0
 
@@ -350,4 +400,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # os._exit() is deliberate here, not raise SystemExit.  The LLM SDK
+    # clients (openai, anthropic) use httpx connection pools with
+    # non-daemon keep-alive threads.  Those threads prevent the
+    # interpreter from exiting after run_gate2_smoke() returns, hanging
+    # the CI job until the timeout kills it (~19 min in observed runs).
+    # os._exit() bypasses all cleanup and terminates immediately — safe
+    # because this is a CI-only script with no files open for writing.
+    os._exit(main())
