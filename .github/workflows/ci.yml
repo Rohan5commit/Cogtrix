@@ -102,13 +102,14 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   unit-tests:
     name: Unit tests — shard ${{ matrix.shard }}
-    # Unit tests no longer wait for gate2 (LLM smoke eval) to complete.
-    # The previous arrangement serialised these jobs, adding ~9 min to the
-    # critical path on every successful PR.  Gate 2 failures are rare
-    # (~1 per 50 PRs) and the ~3 min of unit-test capacity burned on the
-    # rare failure path is cheaper than the guaranteed 9 min tax on every
-    # successful run.  test-api still serialises on gate2 via its own
-    # needs, so the expensive API suite is protected from wasted runs.
+    # Unit tests do not wait for gate2 (LLM smoke eval).  The earlier
+    # arrangement serialised these jobs, adding ~9 min to the critical
+    # path on every successful PR.  Gate 2 failures are rare (~1 per
+    # 50 PRs) and the ~1 min of unit-test capacity burned on the rare
+    # failure path is cheaper than the guaranteed multi-minute tax on
+    # every successful run.  api-tests also runs in parallel with
+    # gate2 now (PR #1390); the wasted-on-failure budget is small
+    # because both suites finish in ~3 min sharded.
     #
     # pytest-xdist -n auto parallelises across CPU cores.  GitHub runners
     # expose 4 vCPUs; each shard's ~2,000-test subset completes in <1 min.
@@ -375,20 +376,22 @@ jobs:
             --ignore-glob="tests/test_api_*"
 
   # ─────────────────────────────────────────────────────────────
-  # 2b. API integration tests — split into 3 parallel shards to
-  #     reduce wall-clock time from ~28 min to ~10 min.
-  #     Each shard runs an independent subset of the API test files
-  #     balanced by line-count (~11k lines each).  Shards are
-  #     self-contained: no shard imports from another shard's files.
+  # 2b. API integration tests — 4 parallel shards × xdist within each
+  #     shard, ~3 min total wall (down from ~28 min serial).  Each
+  #     shard runs an independent subset of the API test files; no
+  #     shard imports from another shard's files.
   #
-  #     Runs after unit tests pass.  gate2 is in needs so the
-  #     expensive API suite never starts when the LLM smoke eval has
-  #     already failed — passive fail-fast.  Already-running sibling
-  #     (docker) finishes on its own.
+  #     Runs in parallel with gate2 after unit-tests pass.  An
+  #     earlier version of this job had gate2 in ``needs`` to avoid
+  #     burning 28 min of runner capacity on a Gate 2 failure, but
+  #     api-tests now finishes in ~3 min so the wasted-on-failure
+  #     budget is small (~12 runner-min × <2 % failure rate) and the
+  #     critical-path saving from parallelising with Gate 2 is
+  #     larger (~3 min wall every successful run).
   # ─────────────────────────────────────────────────────────────
   api-tests:
     name: API tests — shard ${{ matrix.shard }}
-    needs: [filter, unit-tests, gate2]
+    needs: [filter, unit-tests]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -557,10 +560,11 @@ jobs:
     # — a status GitHub treats inconsistently across the platform.
     # PR #1276 silently merged because of that; the cancel call has
     # been removed and the test_gate2_job_does_not_self_cancel_workflow
-    # workflow-shape test keeps it removed.  Sibling fail-fast is
-    # preserved passively: api-tests has needs: [..., gate2] so it
-    # never starts after a Gate 2 failure.  gate2 also waits for
-    # unit-tests — if unit tests fail, gate2 is skipped, saving
+    # workflow-shape test keeps it removed.  api-tests runs in
+    # parallel with gate2 (PR #1390), so a Gate 2 failure no longer
+    # cuts api-tests short — both suites complete on their own and
+    # the CI Summary loop aggregates the results.  gate2 still waits
+    # for unit-tests: if unit tests fail, gate2 is skipped, saving
     # LLM API costs.
     if: >
       needs.filter.outputs.src == 'true' &&
