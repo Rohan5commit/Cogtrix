@@ -176,7 +176,18 @@ def _candidate_keys_for_model(
     gives us the best fidelity; falling back to OpenRouter only when the
     native key is unavailable preserves the "one key gets everything to
     work" property for solo developers.
+
+    Per-model escape hatch: when ``model.prefer_openrouter`` is True the
+    native promotion is skipped and the candidate-key list is returned
+    in the configured priority order (OpenRouter first).  This is for
+    models whose native provider has a known integration bug that
+    OpenRouter happens to absorb — currently ``deepseek-v4-flash`` while
+    issue #1391 (reasoning_content threading) is open.  Each flag flip
+    must reference its tracking issue in models.yaml so we know when to
+    flip it back off.
     """
+    if model.prefer_openrouter:
+        return candidate_keys
     native = next((k for k in candidate_keys if k[0] == model.env_key), None)
     if native is None:
         return candidate_keys

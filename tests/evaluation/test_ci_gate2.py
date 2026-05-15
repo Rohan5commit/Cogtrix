@@ -706,6 +706,45 @@ def test_is_model_unavailable_error_recognises_common_shapes() -> None:
         assert not _is_model_unavailable_error(Exception(msg)), msg
 
 
+def test_candidate_keys_for_model_respects_prefer_openrouter_flag() -> None:
+    """When ``model.prefer_openrouter`` is True the native-key promotion
+    is skipped — OpenRouter (the first entry in the configured
+    ``_KEY_PRIORITY``) stays first.
+
+    Used as a per-model escape hatch.  Currently ``deepseek-v4-flash``
+    sets the flag while issue #1391 (reasoning_content threading) is
+    open: DeepSeek's native API 400s on every multi-turn scenario but
+    OpenRouter's pass-through lets some complete.  The flag exists
+    *exactly* to let one model fall through to OpenRouter without
+    forcing every other model back onto the pre-routing path.
+    """
+    from tests.evaluation.ci_gate2 import _candidate_keys_for_model
+    from tests.evaluation.runner import ModelConfig
+
+    deepseek_via_openrouter = ModelConfig(
+        id="deepseek-v4-flash",
+        provider="deepseek",
+        display_name="DeepSeek-V4-Flash",
+        tier="B",
+        smoke=True,
+        env_key="DEEPSEEK_API_KEY",
+        model_id="deepseek-v4-flash",
+        openrouter_model_id="deepseek/deepseek-v4-flash",
+        prefer_openrouter=True,  # the workaround for #1391
+    )
+    full_keys = [
+        ("OPENROUTER_API_KEY", "or-x"),
+        ("DEEPSEEK_API_KEY", "ds-x"),
+        ("OPENAI_API_KEY", "oa-x"),
+    ]
+    ordered = _candidate_keys_for_model(full_keys, deepseek_via_openrouter)
+    # The flag must keep the original priority order — OpenRouter first.
+    assert ordered == full_keys, (
+        "prefer_openrouter=True must short-circuit the native-promotion "
+        f"step; got {[k[0] for k in ordered]}, expected {[k[0] for k in full_keys]}"
+    )
+
+
 def test_candidate_keys_for_model_falls_back_when_native_absent() -> None:
     """When the native key is not in the environment, ordering is unchanged.
 

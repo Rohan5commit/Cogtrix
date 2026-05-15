@@ -123,6 +123,15 @@ class ModelConfig:
     # active.  Models without prices opt out of the ceiling.
     input_price_per_1m: float | None = None
     output_price_per_1m: float | None = None
+    # When True, ``_candidate_keys_for_model`` does NOT promote this
+    # model's native env_key ahead of OpenRouter — OpenRouter (or
+    # whichever key sits first in _KEY_PRIORITY) is tried first
+    # instead.  Used as a per-model escape hatch when the native
+    # provider has a known integration bug that OpenRouter happens to
+    # tolerate or work around.  Track each opt-out with a linked issue
+    # in the models.yaml comment so it can be flipped back off once
+    # the underlying bug is fixed.
+    prefer_openrouter: bool = False
 
 
 def load_model_registry(path: Path = _MODELS_YAML) -> list[ModelConfig]:

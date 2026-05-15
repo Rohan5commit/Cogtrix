@@ -75,6 +75,13 @@ models:
     input_price_per_1m: 0.27
     output_price_per_1m: 1.10
 
+  # ``prefer_openrouter: true`` is a workaround for issue #1391 (DeepSeek
+  # thinking-mode reasoning_content is not threaded across turns by our
+  # langchain-openai integration).  The native DeepSeek API enforces the
+  # field's round-trip strictly and 400s on every multi-turn scenario;
+  # OpenRouter's pass-through is more lenient and lets some scenarios
+  # complete.  Once #1391 is fixed, drop the flag so this model picks up
+  # the global native-key-first routing again.
   - id: deepseek-v4-flash
     provider: deepseek
     display_name: "DeepSeek V4 Flash"
@@ -85,6 +92,7 @@ models:
     openrouter_model_id: deepseek/deepseek-v4-flash
     input_price_per_1m: 0.14
     output_price_per_1m: 0.28
+    prefer_openrouter: true
 
   # ── Alibaba / Qwen ─────────────────────────────────────────────────────────
   - id: qwen3-72b
