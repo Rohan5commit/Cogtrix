@@ -181,6 +181,7 @@ jobs:
                 tests/tools/test_searxng.py
                 tests/tools/test_self_improve.py
                 tests/tools/test_telegram.py
+                tests/test_regression_975.py
               "
               ;;
             B)
@@ -349,7 +350,6 @@ jobs:
                 tests/test_pinned_tools_and_rag.py
                 tests/test_query_complexity.py
                 tests/test_rag.py
-                tests/test_regression_975.py
                 tests/test_scheduler_auth.py
                 tests/test_session_orchestrator.py
                 tests/test_setup_wizard.py
