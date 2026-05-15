@@ -607,3 +607,115 @@ def test_run_gate2_smoke_default_emit_flushes_each_line() -> None:
     assert (
         default_emit is _flushing_print
     ), "run_gate2_smoke.emit default has drifted away from _flushing_print"
+
+
+# ── Workflow guard: api-tests must be in the CI Summary failure loop ─────────
+
+
+def test_ci_summary_gates_on_api_tests_result() -> None:
+    """The CI Summary required-checks loop must include ``api-tests``.
+
+    Without this, an api-tests failure leaves CI Summary green and a
+    PR can auto-merge with a broken API integration suite — the same
+    shape as the PR #1276 incident that brought ``gate2`` into the
+    loop.  Adding api-tests to the loop closes the symmetric hole.
+    """
+    ci_yml = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+    text = ci_yml.read_text()
+
+    loop_start = text.find("for result in")
+    assert loop_start != -1, "CI Summary required-checks loop not found in ci.yml"
+    loop_end = text.find("done", loop_start)
+    assert loop_end != -1, "CI Summary loop has no terminator"
+    loop_body = text[loop_start:loop_end]
+    assert "needs.api-tests.result" in loop_body, (
+        "api-tests must be inside the CI Summary required-checks loop, not "
+        "just the summary table.  Without this, a cancelled or failed "
+        "api-tests shard lets the PR auto-merge — the same merge-block "
+        "hole that PR #1276 exploited for Gate 2."
+    )
+
+
+# ── Workflow guard: shard file lists must match the filesystem ──────────────
+
+
+def _extract_test_paths_from_job(ci_yml_text: str, job_name: str) -> set[str]:
+    """Return every ``tests/...py`` path mentioned in a job's run block.
+
+    Used by the shard-coverage guards to compare CI's static file lists
+    against what is actually present in the repository.  The shard
+    case blocks use plain ``tests/foo.py`` paths (no globs, no helpers)
+    so a regex sweep over the job's YAML slice is sufficient — no need
+    to parse the embedded shell.
+    """
+    import re
+
+    m = re.search(rf"^  {re.escape(job_name)}:\n", ci_yml_text, re.MULTILINE)
+    assert m, f"ci.yml has no jobs.{job_name}"
+    start = m.start()
+    rest = ci_yml_text[start + 1 :]
+    next_job = re.search(r"^  [a-z][a-z0-9_-]*:\n", rest, re.MULTILINE)
+    end = (start + 1 + next_job.start()) if next_job else len(ci_yml_text)
+    job_block = ci_yml_text[start:end]
+    return set(re.findall(r"(tests/[A-Za-z0-9_/]+\.py)", job_block))
+
+
+def test_api_tests_shards_cover_all_api_files() -> None:
+    """Every API test file on disk must appear in exactly one api-tests shard.
+
+    Guards against the silent-coverage-drop pattern: a new
+    ``tests/test_api_*.py`` or ``tests/api/test_*.py`` file gets
+    added, but nobody updates ci.yml's case block, so the new tests
+    never run in CI and a regression sneaks through.  The reverse —
+    a shard listing a file that no longer exists — is also caught.
+
+    The single regression file ``tests/regression/test_scim_cross_org_isolation.py``
+    is intentionally treated as part of the API surface because the
+    api-tests case block explicitly includes it (cross-org isolation
+    coverage that doesn't fit the test_api_ naming pattern).
+    """
+    repo = Path(__file__).parents[2]
+    ci_yml = repo / ".github" / "workflows" / "ci.yml"
+
+    on_disk: set[str] = set()
+    on_disk.update(str(p.relative_to(repo)) for p in (repo / "tests" / "api").glob("test_*.py"))
+    on_disk.update(str(p.relative_to(repo)) for p in repo.glob("tests/test_api_*.py"))
+    regression_file = "tests/regression/test_scim_cross_org_isolation.py"
+    if (repo / regression_file).exists():
+        on_disk.add(regression_file)
+
+    in_shards = _extract_test_paths_from_job(ci_yml.read_text(), "api-tests")
+
+    missing_from_ci = sorted(on_disk - in_shards)
+    extras_in_ci = sorted(in_shards - on_disk)
+    assert not missing_from_ci, (
+        f"API test files on disk not in any api-tests shard: {missing_from_ci}.  "
+        f"Add each to one shard in .github/workflows/ci.yml (jobs.api-tests) "
+        f"and rebalance with `wc -l` as the cost proxy."
+    )
+    assert not extras_in_ci, (
+        f"api-tests case block references files that no longer exist: {extras_in_ci}.  "
+        f"Remove them from .github/workflows/ci.yml (jobs.api-tests)."
+    )
+
+
+def test_unit_tests_shard_files_exist() -> None:
+    """Every test file listed in a unit-tests shard must exist on disk.
+
+    Lighter sibling of ``test_api_tests_shards_cover_all_api_files``.
+    The unit-tests "expected set" is hard to define declaratively
+    because unit-tests excludes several subtrees by marker (eval,
+    agent_workflow, docker, benchmark), so this guard catches only
+    the more dangerous direction: a typo or stale entry in the case
+    block that silently drops a file from coverage.
+    """
+    repo = Path(__file__).parents[2]
+    ci_yml = repo / ".github" / "workflows" / "ci.yml"
+
+    referenced = _extract_test_paths_from_job(ci_yml.read_text(), "unit-tests")
+    missing = sorted(p for p in referenced if not (repo / p).exists())
+    assert not missing, (
+        f"unit-tests case block references files that do not exist: {missing}.  "
+        f"Remove them from .github/workflows/ci.yml (jobs.unit-tests) or "
+        f"restore the missing test file."
+    )

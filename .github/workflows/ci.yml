@@ -548,17 +548,20 @@ jobs:
   gate2:
     name: Gate 2 — LLM smoke eval (shard ${{ matrix.shard }} × ${{ matrix.model }})
     needs: [filter, gate1, unit-tests]
-    # No actions:write permission is needed.  This job used to call
-    # ``gh run cancel`` on failure to abort sibling jobs and save CI
-    # capacity, but that turned a real Gate 2 failure into
-    # conclusion=cancelled — a status GitHub treats inconsistently
-    # across the platform.  PR #1276 silently merged because of that.
-    # Now we let the job exit with conclusion=failure (default), which
-    # both branch protection and CI Summary aggregation handle
-    # uniformly.  Sibling fail-fast is preserved passively: api-tests
-    # has needs: [filter, unit-tests, gate2] so it never starts after a Gate
-    # 2 failure.  gate2 also waits for unit-tests — if unit tests fail,
-    # gate2 is skipped, saving LLM API costs.
+    # No actions:write permission is needed.  The job exits with
+    # conclusion=failure on a real Gate 2 failure (the default for a
+    # non-zero exit), which both branch protection and the CI Summary
+    # required-checks loop handle uniformly.  An earlier version of
+    # this job actively called ``gh run cancel`` to abort sibling
+    # jobs, but that turned a real failure into conclusion=cancelled
+    # — a status GitHub treats inconsistently across the platform.
+    # PR #1276 silently merged because of that; the cancel call has
+    # been removed and the test_gate2_job_does_not_self_cancel_workflow
+    # workflow-shape test keeps it removed.  Sibling fail-fast is
+    # preserved passively: api-tests has needs: [..., gate2] so it
+    # never starts after a Gate 2 failure.  gate2 also waits for
+    # unit-tests — if unit tests fail, gate2 is skipped, saving
+    # LLM API costs.
     if: >
       needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
@@ -704,10 +707,17 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────
   # 7. Docker build validation (advisory)
+  #
+  # Runs in parallel with unit-tests / api-tests / gate2: image build
+  # is independent of test results and is advisory anyway
+  # (continue-on-error: true).  Earlier this job waited for tests to
+  # pass, which serialised ~45s of Docker build onto a critical path
+  # that didn't need it.  Build is still gated on quality and filter
+  # so a lint regression or docs-only PR doesn't burn the build.
   # ─────────────────────────────────────────────────────────────
   docker:
     name: Docker build (${{ matrix.platform }})
-    needs: [filter, quality, unit-tests, api-tests, gate1]
+    needs: [filter, quality]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     continue-on-error: true
     strategy:
@@ -844,10 +854,10 @@ jobs:
             echo "| Source files changed | No — heavy checks skipped |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Unit tests — shard ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| API tests — shard ${{ needs.api-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests (4 shards) | ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| API tests (4 shards) | ${{ needs.api-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 2 — LLM smoke eval (4×5 matrix) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -857,15 +867,14 @@ jobs:
           # Fail the summary if any non-skipped required job failed.
           # Skipped = no source changes = acceptable green for docs PRs.
           #
-          # gate2 MUST be in this list.  Without it, a Gate 2 failure
-          # (which surfaces as result=cancelled because the gate2 job
-          # actively cancels the workflow on failure to free CI capacity)
-          # would leave CI Summary green and let the PR auto-merge with
-          # a broken LLM smoke run — the exact mode that allowed PR
-          # #1276's known Gate 2 failure to slip through.
+          # Every required-gate job MUST be in this list.  Without an
+          # entry, a job's failure (or cancellation) leaves CI Summary
+          # green and lets the PR auto-merge — the exact mode that
+          # allowed PR #1276's known Gate 2 failure to slip through.
           for result in \
             "${{ needs.quality.result }}" \
             "${{ needs.unit-tests.result }}" \
+            "${{ needs.api-tests.result }}" \
             "${{ needs.security.result }}" \
             "${{ needs.gate1.result }}" \
             "${{ needs.gate2.result }}"; do
