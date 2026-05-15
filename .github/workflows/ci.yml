@@ -7,6 +7,10 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -42,7 +46,7 @@ jobs:
 
           BASE="${{ github.event.pull_request.base.sha }}"
           if git diff --name-only "${BASE}...HEAD" 2>/dev/null \
-              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock)'; then
+              | grep -qE '^(src/|tests/|cogtrix\.py|pyproject\.toml|uv\.lock|\.github/workflows/)'; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           else
             echo "src=false" >> "$GITHUB_OUTPUT"
@@ -59,7 +63,7 @@ jobs:
     needs: [filter]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -73,7 +77,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Syntax check
         run: uv run python -m compileall -q src/ tests/ cogtrix.py
@@ -96,15 +100,16 @@ jobs:
   #     by count and size (~70 files, ~1.1 MB per shard).
   #     pytest-xdist -n auto parallelises within each shard.
   # ─────────────────────────────────────────────────────────────
-  test:
-    name: Test (${{ matrix.shard }})
-    # Unit tests no longer wait for gate2 (LLM smoke eval) to complete.
-    # The previous arrangement serialised these jobs, adding ~9 min to the
-    # critical path on every successful PR.  Gate 2 failures are rare
-    # (~1 per 50 PRs) and the ~3 min of unit-test capacity burned on the
-    # rare failure path is cheaper than the guaranteed 9 min tax on every
-    # successful run.  test-api still serialises on gate2 via its own
-    # needs, so the expensive 28-min job is protected from wasted runs.
+  unit-tests:
+    name: Unit tests — shard ${{ matrix.shard }}
+    # Unit tests do not wait for gate2 (LLM smoke eval).  The earlier
+    # arrangement serialised these jobs, adding ~9 min to the critical
+    # path on every successful PR.  Gate 2 failures are rare (~1 per
+    # 50 PRs) and the ~1 min of unit-test capacity burned on the rare
+    # failure path is cheaper than the guaranteed multi-minute tax on
+    # every successful run.  api-tests also runs in parallel with
+    # gate2 now (PR #1390); the wasted-on-failure budget is small
+    # because both suites finish in ~3 min sharded.
     #
     # pytest-xdist -n auto parallelises across CPU cores.  GitHub runners
     # expose 4 vCPUs; each shard's ~2,000-test subset completes in <1 min.
@@ -115,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [A, B, C, D]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -129,157 +134,271 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: |
           case "${{ matrix.shard }}" in
-            1)
+            A)
               TESTS="
-                tests/analysis/
-                tests/assistant/
-                tests/auth/
-                tests/bench/
-                tests/evaluation/test_
-                tests/memory/
-                tests/orchestration/
-                tests/quality/
-                tests/reflection/
-                tests/research/
-                tests/test_adr0052_integration.py
-                tests/test_agent_
-                tests/test_assistant_
-                tests/test_async_cancellation.py
-                tests/test_atomic_write.py
-                tests/test_audit.py
-                tests/test_bug
-                tests/test_calendar_tools.py
+                tests/auth/test_middleware.py
+                tests/memory/test_code.py
+                tests/memory/test_context_lifecycle.py
+                tests/memory/test_conversation.py
+                tests/memory/test_hybrid.py
+                tests/memory/test_recall.py
+                tests/orchestration/test_call_model.py
+                tests/orchestration/test_giveup_synthesis.py
+                tests/orchestration/test_phases.py
+                tests/test_agent_registry.py
+                tests/test_agent_tools.py
+                tests/test_assistant_channel.py
                 tests/test_campaigns.py
+                tests/test_compression_improvements.py
+                tests/test_context_message_cap.py
+                tests/test_deepseek_provider.py
+                tests/test_discord_channel.py
+                tests/test_escape_monitor.py
+                tests/test_gemma_integration.py
+                tests/test_google_provider.py
+                tests/test_logging_config.py
+                tests/test_milestone_progress.py
+                tests/test_model_resolution.py
+                tests/test_phantom_regression_deepseek.py
+                tests/test_rag.py
+                tests/test_self_improving_loop_features.py
+                tests/test_session_bridge_plumbing.py
+                tests/test_session_metrics_hook.py
+                tests/test_session_orchestrator.py
+                tests/test_slack_channel.py
+                tests/test_slash_scrollback.py
+                tests/test_slash_tools.py
+                tests/test_task_complexity.py
+                tests/test_testforge_suite.py
+                tests/test_threadpool_timeout_regression.py
+                tests/test_tool_panels.py
+                tests/test_turns.py
+                tests/tools/test_brave_search.py
+                tests/tools/test_exa_search.py
+                tests/tools/test_json_tool.py
+                tests/tools/test_semantic_tool_index.py
+                tests/tools/test_shell.py
               "
               ;;
-            2)
+            B)
               TESTS="
-                tests/test_clarification_and_pac.py
+                tests/assistant/test_handler_isolation.py
+                tests/evaluation/test_ci_gate2.py
+                tests/evaluation/test_eval_ci.py
+                tests/evaluation/test_eval_pipeline.py
+                tests/evaluation/test_stub_tool_registry.py
+                tests/memory/test_factory.py
+                tests/memory/test_reasoning.py
+                tests/orchestration/test_recovery.py
+                tests/quality/test_dashboard.py
+                tests/quality/test_results.py
+                tests/test_adr0052_integration.py
+                tests/test_agent_graph.py
+                tests/test_assistant_datamarking.py
+                tests/test_assistant_knowledge.py
+                tests/test_assistant_service.py
+                tests/test_assistant_session.py
+                tests/test_async_cancellation.py
+                tests/test_bug049_050.py
+                tests/test_bug101_get_or_create_lock_io.py
                 tests/test_cli_system_prompt.py
-                tests/test_compression
-                tests/test_config_safe_int.py
-                tests/test_confirmation_panel.py
-                tests/test_context_
-                tests/test_cron_tools.py
-                tests/test_data_dir.py
-                tests/test_deepseek_provider.py
-                tests/test_deferral.py
-                tests/test_delegate_prompt_injection.py
-                tests/test_discord_channel.py
-                tests/test_docker_
-                tests/test_email_tools.py
+                tests/test_docker_entrypoint.py
+                tests/test_docker_mcp_filesystem.py
                 tests/test_engine_lifecycle.py
-                tests/test_escape_monitor.py
-                tests/test_execution_settings.py
                 tests/test_expand_at_references.py
                 tests/test_forge_bugfix_regression.py
-                tests/test_gemma_integration.py
-                tests/test_generate_tests_tool.py
                 tests/test_github_tools.py
-                tests/test_goal_tracker.py
-                tests/test_google_provider.py
                 tests/test_graceful_shutdown.py
                 tests/test_graph_repair_persistence.py
                 tests/test_greeting_regression.py
-                tests/test_help_borders.py
-                tests/test_import_hygiene.py
-                tests/test_input_
+                tests/test_mcp_client.py
+                tests/test_mcp_client_shutdown.py
+                tests/test_memory_concurrency.py
+                tests/test_memory_integration.py
+                tests/test_poller_adaptive.py
+                tests/test_provider_cache.py
+                tests/test_query_complexity.py
+                tests/test_regression_975.py
+                tests/test_scheduler_auth.py
+                tests/test_session_save_all_deadlock.py
+                tests/test_shell_path_traversal.py
+                tests/test_sprint4_bugfixes.py
+                tests/test_stats_footer.py
+                tests/test_tools_ready_gate.py
+                tests/test_warning_filters.py
+                tests/test_whatsapp_polling.py
+                tests/test_wizard_docs.py
+                tests/test_workflows.py
+                tests/tools/test_calculator.py
+                tests/tools/test_deep_think.py
+                tests/tools/test_file_ops.py
+                tests/tools/test_file_ops_symlink_attacks.py
+                tests/tools/test_google_search.py
+                tests/tools/test_searxng.py
+                tests/tools/test_tavily_search.py
+                tests/tools/test_telegram.py
+                tests/tools/test_whatsapp.py
+              "
+              ;;
+            C)
+              TESTS="
+                tests/analysis/test_session_metrics.py
+                tests/auth/test_permissions.py
+                tests/auth/test_permissions_boundary.py
+                tests/evaluation/test_judge.py
+                tests/evaluation/test_runner_timeout.py
+                tests/memory/test_agent_core.py
+                tests/memory/test_foundation.py
+                tests/memory/test_json_store.py
+                tests/memory/test_recall_curve.py
+                tests/orchestration/test_graph.py
+                tests/orchestration/test_runner.py
+                tests/orchestration/test_turn_runner_logging_context.py
+                tests/quality/test_judge.py
+                tests/quality/test_quality_ci.py
+                tests/research/test_diversity.py
+                tests/test_agent_messaging.py
+                tests/test_assistant_guardrails.py
+                tests/test_assistant_handler.py
+                tests/test_assistant_simulate.py
+                tests/test_atomic_write.py
+                tests/test_audit.py
+                tests/test_bugfix_audit_regression.py
+                tests/test_compression.py
+                tests/test_config_safe_int.py
+                tests/test_confirmation_panel.py
+                tests/test_context_overflow.py
+                tests/test_delegate_prompt_injection.py
+                tests/test_execution_settings.py
+                tests/test_input_display.py
                 tests/test_ldap_pool.py
-                tests/test_logging_config.py
-                tests/test_man_pages.py
-                tests/test_mcp_client
-                tests/test_memory_
-                tests/test_message_buffer.py
-                tests/test_milestone_progress.py
+                tests/test_memory_sanitize.py
                 tests/test_mode_selector.py
-                tests/test_model_resolution.py
                 tests/test_new_features.py
                 tests/test_ownership_classifier.py
-                tests/test_phantom_
-                tests/test_pinned_tools_and_rag.py
-                tests/test_plugin_loader.py
-                tests/test_poller_adaptive.py
-                tests/test_prompt_pipeline.py
-                tests/test_provider_
-                tests/test_query_complexity.py
-                tests/test_rag.py
+                tests/test_phantom_json_detection.py
+                tests/test_provider_retry.py
                 tests/test_redis_sessions.py
-                tests/test_registry.py
-                tests/test_regression_
                 tests/test_repair_tool_message_pairs.py
                 tests/test_research_delegate_auto.py
                 tests/test_round5_bugfixes.py
+                tests/test_safety.py
+                tests/test_session_state.py
+                tests/test_setup_wizard.py
+                tests/test_slash_compact.py
+                tests/test_slash_session.py
+                tests/test_slash_tasks.py
+                tests/test_spinner_behavior.py
+                tests/test_starlette_deprecations.py
+                tests/test_task_queue.py
+                tests/test_theme.py
+                tests/test_tier_cache.py
+                tests/test_verbosity.py
+                tests/test_whatsapp_locally_archived.py
+                tests/test_wizard_scenario.py
+                tests/tools/test_python_exec.py
+                tests/tools/test_self_improve.py
+                tests/tools/test_serpapi_search.py
               "
               ;;
-            3)
+            D)
               TESTS="
+                tests/auth/test_permissions_security.py
+                tests/bench/test_concurrent_sessions.py
+                tests/bench/test_load_200_sessions.py
+                tests/evaluation/test_dashboard.py
+                tests/memory/test_manager_helpers.py
+                tests/orchestration/test_intent.py
+                tests/orchestration/test_process_tools.py
+                tests/reflection/test_decision_accountability.py
+                tests/test_agent_runner_protocol.py
+                tests/test_agent_safety.py
+                tests/test_agent_workflow.py
+                tests/test_agents_md.py
+                tests/test_assistant_scheduler.py
+                tests/test_bug100_violation_tracker_save_lock.py
+                tests/test_bugs_229_234.py
+                tests/test_calendar_tools.py
+                tests/test_clarification_and_pac.py
+                tests/test_compression_ai_messages.py
+                tests/test_context_budget_guard.py
+                tests/test_cron_tools.py
+                tests/test_data_dir.py
+                tests/test_deferral.py
+                tests/test_docker_image.py
+                tests/test_email_tools.py
+                tests/test_generate_tests_tool.py
+                tests/test_goal_tracker.py
+                tests/test_help_borders.py
+                tests/test_import_hygiene.py
+                tests/test_input_session.py
+                tests/test_man_pages.py
+                tests/test_memory_shutdown.py
+                tests/test_message_buffer.py
+                tests/test_pinned_tools_and_rag.py
+                tests/test_plugin_loader.py
+                tests/test_prompt_pipeline.py
+                tests/test_provider_config.py
+                tests/test_registry.py
+                tests/test_regression_bugfixes.py
                 tests/test_round6_regressions.py
                 tests/test_round9_bugfixes.py
-                tests/test_safety.py
-                tests/test_scheduler_auth.py
-                tests/test_self_improving_loop_features.py
-                tests/test_session_
-                tests/test_setup_wizard.py
-                tests/test_shell_path_traversal.py
+                tests/test_session_bridge_integration.py
                 tests/test_silent_mode.py
-                tests/test_slack_channel.py
-                tests/test_slash_
-                tests/test_spinner
-                tests/test_sprint
-                tests/test_starlette_deprecations.py
-                tests/test_stats_footer.py
-                tests/test_task_
+                tests/test_spinner.py
+                tests/test_sprint3_bugfixes.py
                 tests/test_telegram_polling.py
                 tests/test_telemetry.py
-                tests/test_testforge_
-                tests/test_theme.py
-                tests/test_threadpool_timeout_regression.py
-                tests/test_tier_cache.py
-                tests/test_tool_panels.py
-                tests/test_tools_ready_gate.py
-                tests/test_turns.py
-                tests/test_verbosity.py
-                tests/test_warning_filters.py
-                tests/test_whatsapp_
-                tests/test_wizard_
-                tests/test_workflows.py
-                tests/tools/
+                tests/test_testforge_suite_2.py
+                tests/test_whatsapp_watermark.py
+                tests/tools/test_checkpoint.py
+                tests/tools/test_configure.py
+                tests/tools/test_delegate.py
+                tests/tools/test_http_request.py
+                tests/tools/test_nlp_tools.py
+                tests/tools/test_rag_enhanced.py
+                tests/tools/test_resolver.py
+                tests/tools/test_slack_tools.py
+                tests/tools/test_thread_safety.py
               "
               ;;
           esac
-          uv run pytest $TESTS -x -q --tb=short -n auto \
+          uv run pytest $TESTS -x -q --tb=short -n auto --dist=loadfile \
             -m "not agent_workflow and not live_llm and not docker and not benchmark" \
+            --timeout=120 \
             --ignore=tests/api \
             --ignore=tests/regression \
             --ignore-glob="tests/test_api_*"
 
   # ─────────────────────────────────────────────────────────────
-  # 2b. API integration tests — split into 3 parallel shards to
-  #     reduce wall-clock time from ~28 min to ~10 min.
-  #     Each shard runs an independent subset of the API test files
-  #     balanced by line-count (~11k lines each).  Shards are
-  #     self-contained: no shard imports from another shard's files.
+  # 2b. API integration tests — 4 parallel shards × xdist within each
+  #     shard, ~3 min total wall (down from ~28 min serial).  Each
+  #     shard runs an independent subset of the API test files; no
+  #     shard imports from another shard's files.
   #
-  #     Runs after unit tests pass.  gate2 is in needs so the
-  #     expensive API suite never starts when the LLM smoke eval has
-  #     already failed — passive fail-fast.  Already-running sibling
-  #     (docker) finishes on its own.
+  #     Runs in parallel with gate2 after unit-tests pass.  An
+  #     earlier version of this job had gate2 in ``needs`` to avoid
+  #     burning 28 min of runner capacity on a Gate 2 failure, but
+  #     api-tests now finishes in ~3 min so the wasted-on-failure
+  #     budget is small (~12 runner-min × <2 % failure rate) and the
+  #     critical-path saving from parallelising with Gate 2 is
+  #     larger (~3 min wall every successful run).
   # ─────────────────────────────────────────────────────────────
-  test-api:
-    name: Test API (${{ matrix.shard }})
-    needs: [filter, test, gate2]
+  api-tests:
+    name: API tests — shard ${{ matrix.shard }}
+    needs: [filter, unit-tests]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [A, B, C, D]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -293,83 +412,88 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run API integration tests (shard ${{ matrix.shard }})
         run: |
           case "${{ matrix.shard }}" in
-            1)
+            A)
               TESTS="
-                tests/api/test_admin.py
-                tests/api/test_billing.py
+                tests/test_api_rag_config_system.py
+                tests/test_api_phase6.py
+                tests/test_api_messages_complete.py
+                tests/test_api_rag_complete.py
+                tests/test_api_phase3.py
+                tests/test_api_phase5.py
                 tests/api/test_security_fixes.py
-                tests/api/test_metrics.py
+                tests/test_api_ldap.py
+                tests/test_api_organization.py
+                tests/test_api_system_complete.py
+                tests/test_api_workspace_config.py
+                tests/test_api_org_context.py
+                tests/test_api_enforcement.py
+                tests/test_api_memory_history_path.py
+                tests/test_api_rag_index.py
+              "
+              ;;
+            B)
+              TESTS="
+                tests/test_api_phase7.py
+                tests/test_api_phase4.py
                 tests/test_api_auth_complete.py
                 tests/test_api_auth_security.py
-                tests/test_api_health_complete.py
-                tests/test_api_phase1.py
-                tests/test_api_phase2.py
-                tests/test_api_phase3.py
-                tests/test_api_phase4.py
                 tests/test_api_oidc.py
-                tests/test_api_saml.py
-                tests/test_api_scim.py
-              "
-              ;;
-            2)
-              TESTS="
-                tests/api/test_cross_org_isolation.py
-                tests/api/test_jit.py
-                tests/api/test_saml.py
                 tests/api/test_ldap.py
-                tests/api/test_postgresql.py
-                tests/api/test_wizard_sessions_lock.py
-                tests/api/test_config_locks.py
-                tests/test_api_sessions_complete.py
-                tests/test_api_sessions_messages.py
-                tests/test_api_messages_complete.py
-                tests/test_api_phase5.py
-                tests/test_api_phase6.py
-                tests/test_api_phase7.py
-                tests/test_api_workspaces.py
-                tests/test_api_workspace_config.py
-                tests/test_api_organization.py
-                tests/test_api_organizations_members.py
+                tests/test_api_saml.py
+                tests/api/test_cross_org_isolation.py
                 tests/test_api_org_scoped_queries.py
-                tests/test_api_org_migration_path.py
-                tests/test_api_org_context.py
-                tests/test_api_cross_org_isolation.py
                 tests/test_api_cross_workspace.py
+                tests/test_api_workspaces.py
                 tests/regression/test_scim_cross_org_isolation.py
+                tests/test_api_org_migration_path.py
+                tests/test_api_users_org_scoping.py
+                tests/api/test_config_locks.py
               "
               ;;
-            3)
+            C)
               TESTS="
-                tests/test_api_tools_complete.py
-                tests/test_api_rag_complete.py
-                tests/test_api_rag_config_system.py
-                tests/test_api_rag_index.py
                 tests/test_api_mcp_config_complete.py
-                tests/test_api_ws_assistant.py
+                tests/test_api_sessions_messages.py
                 tests/test_api_workflows_complete.py
+                tests/test_api_tools_complete.py
+                tests/api/test_billing.py
+                tests/test_api_quota.py
                 tests/test_api_users_complete.py
-                tests/test_api_users_org_scoping.py
-                tests/test_api_teams.py
-                tests/test_api_plans.py
-                tests/test_api_tasks.py
-                tests/test_api_system_complete.py
-                tests/test_api_usage.py
-                tests/test_api_rate_limit.py
-                tests/test_api_enforcement.py
-                tests/test_api_db_url_resolution.py
-                tests/test_api_memory_complete.py
-                tests/test_api_memory_history_path.py
+                tests/test_api_phase1.py
                 tests/test_api_jit.py
-                tests/test_api_ldap.py
+                tests/test_api_plans.py
+                tests/test_api_organizations_members.py
+                tests/api/test_jit.py
+                tests/test_api_rate_limit.py
+                tests/api/test_metrics.py
+              "
+              ;;
+            D)
+              TESTS="
+                tests/test_api_sessions_complete.py
+                tests/test_api_ws_assistant.py
+                tests/api/test_admin.py
+                tests/test_api_scim.py
+                tests/test_api_phase2.py
+                tests/test_api_tasks.py
+                tests/test_api_memory_complete.py
+                tests/test_api_teams.py
+                tests/test_api_health_complete.py
+                tests/api/test_postgresql.py
+                tests/test_api_cross_org_isolation.py
+                tests/test_api_usage.py
+                tests/api/test_saml.py
+                tests/test_api_db_url_resolution.py
+                tests/api/test_wizard_sessions_lock.py
               "
               ;;
           esac
-          uv run pytest $TESTS -x -q --tb=short \
+          uv run pytest $TESTS -n auto --dist=loadfile --maxfail=5 -q --tb=short \
             -m "not agent_workflow and not live_llm and not docker and not benchmark"
 
   # ─────────────────────────────────────────────────────────────
@@ -381,7 +505,7 @@ jobs:
     needs: [filter]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -414,7 +538,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Run Gate 1 critical scenarios
         run: uv run pytest tests/quality/ -m "critical" -q
@@ -425,19 +549,23 @@ jobs:
   #    at merge time, not at release cut.
   # ─────────────────────────────────────────────────────────────
   gate2:
-    name: Gate 2 — LLM smoke eval
-    needs: [filter, gate1]
-    # No actions:write permission is needed.  This job used to call
-    # ``gh run cancel`` on failure to abort sibling jobs and save CI
-    # capacity, but that turned a real Gate 2 failure into
-    # conclusion=cancelled — a status GitHub treats inconsistently
-    # across the platform.  PR #1276 silently merged because of that.
-    # Now we let the job exit with conclusion=failure (default), which
-    # both branch protection and CI Summary aggregation handle
-    # uniformly.  Sibling fail-fast is preserved passively: test-api
-    # has needs: [filter, test, gate2] so it never starts after a Gate
-    # 2 failure.  A few parallel-job minutes (test, docker) may still
-    # burn — cheap on free CI compared to the cost of a silent merge.
+    name: Gate 2 — LLM smoke eval (shard ${{ matrix.shard }} × ${{ matrix.model }})
+    needs: [filter, gate1, unit-tests]
+    # No actions:write permission is needed.  The job exits with
+    # conclusion=failure on a real Gate 2 failure (the default for a
+    # non-zero exit), which both branch protection and the CI Summary
+    # required-checks loop handle uniformly.  An earlier version of
+    # this job actively called ``gh run cancel`` to abort sibling
+    # jobs, but that turned a real failure into conclusion=cancelled
+    # — a status GitHub treats inconsistently across the platform.
+    # PR #1276 silently merged because of that; the cancel call has
+    # been removed and the test_gate2_job_does_not_self_cancel_workflow
+    # workflow-shape test keeps it removed.  api-tests runs in
+    # parallel with gate2 (PR #1390), so a Gate 2 failure no longer
+    # cuts api-tests short — both suites complete on their own and
+    # the CI Summary loop aggregates the results.  gate2 still waits
+    # for unit-tests: if unit tests fail, gate2 is skipped, saving
+    # LLM API costs.
     if: >
       needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
@@ -452,24 +580,94 @@ jobs:
         ))
       )
     runs-on: ubuntu-latest
-    # Bumped 20 → 25 when kimi-k2-5 was added as a 5th smoke model.
-    # Empirical baseline with the 5-model matrix: ~17–18 min for the
-    # eval itself plus ~1 min CI setup.  25 min leaves ~7 min headroom
-    # for one bad 240s-timeout retry on regression_recovery_synthesis
-    # (the longest scenario).  Re-evaluate if the matrix grows again.
-    timeout-minutes: 25
-    # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
-    # calling, recovery synthesis, content sanitisation) MUST be caught
-    # before they reach users — see PR #1255 / the May 2026 user UX
-    # disaster for why advisory mode is no longer acceptable.  If a
-    # specific model proves persistently flaky on stable code, remove
-    # it from the smoke set in tests/evaluation/models.yaml; do not
-    # restore continue-on-error: true.
+    # Full Cartesian: 4 scenario shards × 5 smoke models = 20 matrix jobs.
+    # Each cell runs 1–2 scenarios × 1 model, dropping the per-cell wall
+    # from ~6.5 min (shard A pre-fan-out, 1 scenario × 5 models serial)
+    # to ~1.5–2 min (1 scenario × 1 model + setup).  Total Gate 2 wall
+    # is the max of any cell, now bounded by the longest single
+    # (scenario × model) plus ~1 min of CI setup.  Each cell pulls a
+    # single ~$0.01–0.05 of LLM spend; the aggregate is identical to
+    # the pre-fan-out cost (still ~$0.45 / run) — the saving is wall
+    # time only.
+    #
+    # 15-min job timeout (up from 8 min) accommodates two cases that
+    # occasionally need more headroom than the typical 1–5 min cell:
+    #
+    #   * Cerebras TPM 429 storms.  When CEREBRAS_API_KEY trips its
+    #     1M-tokens-per-minute limit under the 4-parallel-cell burst,
+    #     the runner falls back to OPENROUTER_API_KEY (per
+    #     openrouter_model_id on gpt-oss-120b-cerebras).  The
+    #     fallback chain plus OpenRouter's own routing latency
+    #     pushes some cells past 8 min on rough Cerebras days.
+    #
+    #   * kimi-k2-5 on the heaviest scenario
+    #     (regression_recovery_synthesis_no_meta_analysis, 240 s
+    #     timeout).  Empirical wall: 3 m 52 s on calm runs, > 8 min
+    #     under provider load.
+    #
+    # The happy-path wall is unchanged — successful cells still
+    # finish in 1–5 min and the matrix gates on the slowest cell
+    # regardless.  15 min only kicks in when a cell would otherwise
+    # be killed mid-fallback.
+    timeout-minutes: 15
+    # Cross-PR serialisation on (shard × model) cells.  Without this,
+    # two PRs running CI simultaneously would each fire all 20 cells
+    # at once, putting 8 concurrent requests on each provider
+    # (especially Cerebras's 1M-TPM ceiling) — a guaranteed 429
+    # storm.  Job-level concurrency keyed on the matrix combination
+    # caps each (shard, model) cell to ONE in-flight run repository-
+    # wide; a second PR's identically-keyed cell queues until the
+    # first one finishes.
+    #
+    # ``cancel-in-progress: false`` because each Gate 2 cell is
+    # expensive (~$0.01–0.05 of LLM spend) and produces signal we
+    # want to keep — cancelling mid-run discards both the spend and
+    # the regression-check signal.  Workflow-level concurrency
+    # (defined at file top) still handles the same-PR-push case by
+    # cancelling the entire older workflow run, which frees the
+    # job-level groups automatically.
+    #
+    # Trade-off: when N PRs overlap, worst-case wait for cell N is
+    # N × cell_wall.  With typical cells at 1–5 min and PR throughput
+    # of 2–3 concurrent, the queueing tax is ~5–15 min worst case
+    # for the last queued PR's slowest cell.  Acceptable today; if
+    # PR throughput grows, revisit by either reducing Cerebras
+    # matrix participation or moving Gate 2 to nightly.
+    concurrency:
+      group: gate2-${{ matrix.shard }}-${{ matrix.model }}
+      cancel-in-progress: false
+    strategy:
+      # Don't fail-fast: one cell's flake should not cancel the other
+      # 19.  The summary job aggregates needs.gate2.result across the
+      # whole matrix and fails the overall PR if any cell fails or is
+      # cancelled.
+      fail-fast: false
+      matrix:
+        shard: [A, B, C, D]
+        # Keep this list in sync with smoke=true entries in
+        # tests/evaluation/models.yaml.  Adding a model here without
+        # flipping smoke=true means ci_gate2.py rejects --model with
+        # "not a smoke model"; the reverse means a smoke model runs in
+        # the legacy single-job path instead of being fanned out.
+        model:
+          - claude-sonnet-4-6
+          - gpt-4o
+          - deepseek-v4-flash
+          - kimi-k2-5
+          - gpt-oss-20b-fireworks
+    # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions
+    # (tool calling, recovery synthesis, content sanitisation) MUST
+    # be caught before they reach users — see PR #1255 / the May
+    # 2026 user UX disaster for why advisory mode is the wrong
+    # default.  If a specific model proves persistently flaky on
+    # stable code, remove it from the smoke set in
+    # tests/evaluation/models.yaml; do not relax this default.
     continue-on-error: false
     env:
       # Keys tried in priority order — first present and valid key wins.
       # See tests/evaluation/runner.py:_KEY_PRIORITY for the fallback chain.
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -487,10 +685,13 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
-      - name: Run Gate 2 smoke scenarios and log scores
-        run: uv run python -m tests.evaluation.ci_gate2
+      - name: Run Gate 2 smoke scenarios and log scores (shard ${{ matrix.shard }} × ${{ matrix.model }})
+        run: |
+          uv run python -m tests.evaluation.ci_gate2 \
+            --shard ${{ matrix.shard }} \
+            --model ${{ matrix.model }}
 
   # ─────────────────────────────────────────────────────────────
   # 6. Live LLM tests — release branches and manual triggers only.
@@ -526,7 +727,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --dev --extra api
+        run: uv sync --dev --extra api --extra rag
 
       - name: Wait for Gemma container
         run: |
@@ -557,10 +758,17 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────
   # 7. Docker build validation (advisory)
+  #
+  # Runs in parallel with unit-tests / api-tests / gate2: image build
+  # is independent of test results and is advisory anyway
+  # (continue-on-error: true).  Earlier this job waited for tests to
+  # pass, which serialised ~45s of Docker build onto a critical path
+  # that didn't need it.  Build is still gated on quality and filter
+  # so a lint regression or docs-only PR doesn't burn the build.
   # ─────────────────────────────────────────────────────────────
   docker:
     name: Docker build (${{ matrix.platform }})
-    needs: [filter, quality, test, test-api, gate1]
+    needs: [filter, quality]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     continue-on-error: true
     strategy:
@@ -685,7 +893,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [filter, quality, test, test-api, gate1, gate2, test-live, security, docker, publish, publish-manifest]
+    needs: [filter, quality, unit-tests, api-tests, gate1, gate2, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -697,10 +905,10 @@ jobs:
             echo "| Source files changed | No — heavy checks skipped |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Unit tests — fast gate (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| API integration tests (Python 3.13) | ${{ needs.test-api.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests (4 shards) | ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| API tests (4 shards) | ${{ needs.api-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 2 — LLM smoke eval (4×5 matrix) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -710,15 +918,14 @@ jobs:
           # Fail the summary if any non-skipped required job failed.
           # Skipped = no source changes = acceptable green for docs PRs.
           #
-          # gate2 MUST be in this list.  Without it, a Gate 2 failure
-          # (which surfaces as result=cancelled because the gate2 job
-          # actively cancels the workflow on failure to free CI capacity)
-          # would leave CI Summary green and let the PR auto-merge with
-          # a broken LLM smoke run — the exact mode that allowed PR
-          # #1276's known Gate 2 failure to slip through.
+          # Every required-gate job MUST be in this list.  Without an
+          # entry, a job's failure (or cancellation) leaves CI Summary
+          # green and lets the PR auto-merge — the exact mode that
+          # allowed PR #1276's known Gate 2 failure to slip through.
           for result in \
             "${{ needs.quality.result }}" \
-            "${{ needs.test.result }}" \
+            "${{ needs.unit-tests.result }}" \
+            "${{ needs.api-tests.result }}" \
             "${{ needs.security.result }}" \
             "${{ needs.gate1.result }}" \
             "${{ needs.gate2.result }}"; do

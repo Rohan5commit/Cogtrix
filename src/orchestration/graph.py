@@ -512,7 +512,7 @@ _TOOL_VERB_RE = re.compile(
     # Data processing
     r"|transform\w{0,8}|extract\w{0,8}|analyz\w{0,8}|analys\w{0,8}"
     r"|comput\w{0,8}|calculat\w{0,8}|process\w{0,8}|pars\w{0,8}"
-    r"|export\w{0,8}|migrat\w{0,8}|convert\w{0,8}"
+    r"|export\w{0,8}|migrat\w{0,8}|convert\w{0,8}|classif\w{0,8}"
     # Infra
     r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}" r"|clone\w{0,8}"
     # Short stems — explicit inflections only
@@ -615,6 +615,46 @@ def _is_action_intent(message: Any) -> bool:
             ):
                 continue  # FP phrase is the only lead-in — suppress
         return True
+    return False
+
+
+# Phrases that signal a multi-step task is incomplete — the model used
+# sequential language ("first", "to start") but stopped before finishing.
+# Only fires when paired with an action-intent detection (intent lead +
+# tool verb in the same sentence), which guards against false positives
+# from purely conversational uses of these words.
+_INCOMPLETENESS_SIGNAL_RE = re.compile(
+    r"\b(?:"
+    r"first\b"  # "create the PO first" → there's a second step
+    r"|to\s+start\b"  # "to start, let me..."
+    r"|to\s+begin\b"  # "to begin with..."
+    r"|initially\b"  # "initially create the PO"
+    r"|step\s*1\b"  # "step 1: create the PO"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _has_incompleteness_signal(text: str) -> bool:
+    """Return True when the text signals an incomplete multi-step operation.
+
+    Detects language that implies the model planned more steps but
+    stopped early — e.g. "first", "to start", "step 1".  Only relevant
+    when ``_is_action_intent`` has already identified an intent-lead
+    + tool-verb pair in the same sentence; this function narrows the
+    nudge from generic to specific.
+    """
+    if not text or not isinstance(text, str):
+        return False
+    # Restrict to the sentence containing the incompleteness signal
+    # so a "first" in a generic intro doesn't contaminate a later sentence.
+    sentences = re.split(r"[.!?\n]", text)
+    for sentence in sentences:
+        s = sentence.strip()
+        if not s:
+            continue
+        if _INCOMPLETENESS_SIGNAL_RE.search(s) and _INTENT_LEAD_RE.search(s):
+            return True
     return False
 
 
@@ -1558,6 +1598,7 @@ def build_agent_graph(
     phantom_count = [0]
     fabrication_count = [0]
     action_intent_count = [0]
+    incompleteness_nudge_given = [0]
     expansion_count = [0]
     auto_expansion_count = [0]
     call_count = [0]
@@ -1565,6 +1606,11 @@ def build_agent_graph(
     _MAX_PHANTOM_RETRIES = 3
     _MAX_FABRICATION_RETRIES = 3
     _MAX_ACTION_INTENT_RETRIES = 3
+    # After the 3 standard action-intent nudges are exhausted, the model
+    # gets exactly one more chance if the response contains incompleteness
+    # language ("first", "to start", "step 1") — a stronger nudge that
+    # demands completion rather than a generic "call the appropriate tool".
+    _MAX_INCOMPLETENESS_NUDGES = 1
     _MAX_TOOL_EXPANSIONS = 3
     request_tools_noop_count = [0]
     _MAX_REQUEST_TOOLS_NOOPS = 3
@@ -1976,6 +2022,7 @@ def build_agent_graph(
     handle_action_intent = build_handle_action_intent_node(
         action_intent_count=action_intent_count,
         max_retries=_MAX_ACTION_INTENT_RETRIES,
+        incompleteness_check=_has_incompleteness_signal,
     )
 
     def handle_fabrication(state: CogtrixState) -> dict:
@@ -2009,6 +2056,29 @@ def build_agent_graph(
                         "success messages."
                     )
                 ),
+            ]
+        }
+
+    def handle_incompleteness(state: CogtrixState) -> dict:
+        """Inject a strongly-worded final nudge when the model signalled
+        incomplete multi-step work but exhausted standard action-intent retries.
+        """
+        log = get_logger()
+        log.warning(
+            "Incompleteness signal detected after action-intent retries exhausted. "
+            "Injecting critical completion nudge."
+        )
+        return {
+            "messages": [
+                HumanMessage(
+                    content=(
+                        "CRITICAL: The task is incomplete. "
+                        "You used language like 'first' or 'to start', "
+                        "which implies there are more steps to complete. "
+                        "Do not explain what comes next — call the remaining "
+                        "tool(s) NOW."
+                    )
+                )
             ]
         }
 
@@ -2416,6 +2486,17 @@ def build_agent_graph(
 
     def route_after_action_intent(state: CogtrixState) -> str:  # noqa: ARG001
         if action_intent_count[0] > _MAX_ACTION_INTENT_RETRIES:
+            # Standard retries exhausted.  Before ending, check whether
+            # the model used incompleteness language ("first", "to start")
+            # — a strong signal that it planned more steps but stopped.
+            # Give exactly one more chance with a targeted nudge.
+            if incompleteness_nudge_given[0] < _MAX_INCOMPLETENESS_NUDGES:
+                msgs = state.get("messages") or []
+                last = msgs[-1] if msgs else None
+                content = getattr(last, "content", "") if last is not None else ""
+                if isinstance(content, str) and _has_incompleteness_signal(content):
+                    incompleteness_nudge_given[0] += 1
+                    return "handle_incompleteness"
             return END
         return "call_model"
 
@@ -2491,6 +2572,7 @@ def build_agent_graph(
     graph.add_node("handle_phantom", handle_phantom)
     graph.add_node("handle_fabrication", handle_fabrication)
     graph.add_node("handle_action_intent", handle_action_intent)
+    graph.add_node("handle_incompleteness", handle_incompleteness)
     graph.add_node("process_tools", process_tools)
     graph.set_entry_point("call_model")
     graph.add_conditional_edges(
@@ -2501,6 +2583,7 @@ def build_agent_graph(
             "handle_phantom": "handle_phantom",
             "handle_fabrication": "handle_fabrication",
             "handle_action_intent": "handle_action_intent",
+            "handle_incompleteness": "handle_incompleteness",
             END: END,
         },
     )
@@ -2520,6 +2603,9 @@ def build_agent_graph(
         route_after_fabrication,
         {"call_model": "call_model", END: END},
     )
+    # handle_incompleteness always routes back to call_model — exactly
+    # one chance to finish the task after a stronger nudge.
+    graph.add_edge("handle_incompleteness", "call_model")
     compiled = graph.compile()
     compiled._reset_for_new_run = _reset_for_new_run  # type: ignore[attr-defined]
     return compiled
