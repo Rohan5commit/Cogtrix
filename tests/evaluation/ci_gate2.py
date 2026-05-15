@@ -422,10 +422,15 @@ def main(argv: list[str] | None = None) -> int:
     (the default ``emit``) flushes every individual line as a belt-and-
     braces backup when ``reconfigure`` is unavailable.
 
-    With ``--shard {A,B,C,D}`` only the scenarios assigned to that shard
-    in ``_SHARD_MAP`` run; without it every smoke scenario runs (the
-    pre-shard behaviour, used for local invocations and one-off ad-hoc
-    runs).
+    Filtering flags (CI matrix fan-out):
+
+    * ``--shard {A,B,C,D}`` runs only scenarios assigned to that shard.
+    * ``--model <id>`` runs only the named smoke model.
+
+    Both flags are optional and independent — without either, every smoke
+    scenario runs against every smoke model (the pre-matrix behaviour,
+    used for local invocations and ad-hoc runs).  CI uses both together
+    so each matrix cell is one shard × one model.
     """
     try:
         sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
@@ -439,15 +444,33 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Run only the scenarios assigned to this CI shard letter.",
     )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Run only this smoke model id (must be smoke=true in models.yaml).",
+    )
     args = parser.parse_args(argv)
 
-    if args.shard is None:
-        return run_gate2_smoke()
+    scenarios: list[EvalScenario] | None = None
+    if args.shard is not None:
+        all_smoke = [s for s in load_all_scenarios() if "smoke" in s.tags or not s.tags]
+        scenarios = _filter_scenarios_by_shard(all_smoke, args.shard)
 
-    all_smoke = [s for s in load_all_scenarios() if "smoke" in s.tags or not s.tags]
-    shard_scenarios = _filter_scenarios_by_shard(all_smoke, args.shard)
-    _flushing_print(f"[gate2] shard={args.shard} scenarios={[s.id for s in shard_scenarios]}")
-    return run_gate2_smoke(scenarios=shard_scenarios)
+    models: list[ModelConfig] | None = None
+    if args.model is not None:
+        all_smoke_models = smoke_models()
+        models = [m for m in all_smoke_models if m.id == args.model]
+        if not models:
+            available = sorted(m.id for m in all_smoke_models)
+            raise SystemExit(
+                f"--model {args.model!r} is not a smoke model; " f"available: {available}"
+            )
+
+    _flushing_print(
+        f"[gate2] shard={args.shard or 'ALL'} model={args.model or 'ALL'} "
+        f"scenarios={[s.id for s in (scenarios or [])] or 'ALL'}"
+    )
+    return run_gate2_smoke(scenarios=scenarios, models=models)
 
 
 if __name__ == "__main__":

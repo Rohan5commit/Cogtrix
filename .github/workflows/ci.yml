@@ -546,7 +546,7 @@ jobs:
   #    at merge time, not at release cut.
   # ─────────────────────────────────────────────────────────────
   gate2:
-    name: Gate 2 — LLM smoke eval (shard ${{ matrix.shard }})
+    name: Gate 2 — LLM smoke eval (shard ${{ matrix.shard }} × ${{ matrix.model }})
     needs: [filter, gate1, unit-tests]
     # No actions:write permission is needed.  This job used to call
     # ``gh run cancel`` on failure to abort sibling jobs and save CI
@@ -573,21 +573,35 @@ jobs:
         ))
       )
     runs-on: ubuntu-latest
-    # Sharded into 4 parallel matrix jobs by scenario id (LPT bin-pack
-    # on timeout_seconds — see _SHARD_MAP in tests/evaluation/ci_gate2.py).
-    # Each shard runs 2–3 scenarios × all 5 smoke models.  Empirical
-    # baseline before sharding: ~17 min for 10 scenarios × 5 models.
-    # Per-shard target with the bin-pack: ~4–5 min wall + ~1 min setup,
-    # so 10 min covers normal variance plus one bad 240 s-timeout retry
-    # on regression_recovery_synthesis (shard A's anchor).
-    timeout-minutes: 10
+    # Full Cartesian: 4 scenario shards × 5 smoke models = 20 matrix jobs.
+    # Each cell runs 1–2 scenarios × 1 model, dropping the per-cell wall
+    # from ~6.5 min (shard A pre-fan-out, 1 scenario × 5 models serial)
+    # to ~1.5–2 min (1 scenario × 1 model + setup).  Total Gate 2 wall
+    # is the max of any cell, now bounded by the longest single
+    # (scenario × model) plus ~1 min of CI setup.  Each cell pulls a
+    # single ~$0.01–0.05 of LLM spend; the aggregate is identical to
+    # the pre-fan-out cost (still ~$0.45 / run) — the saving is wall
+    # time only.
+    timeout-minutes: 8
     strategy:
-      # Don't fail-fast: one shard's flake should not cancel the others.
-      # The summary job aggregates results across shards and fails the
-      # overall PR if any shard ends in failure/cancelled.
+      # Don't fail-fast: one cell's flake should not cancel the other
+      # 19.  The summary job aggregates needs.gate2.result across the
+      # whole matrix and fails the overall PR if any cell fails or is
+      # cancelled.
       fail-fast: false
       matrix:
         shard: [A, B, C, D]
+        # Keep this list in sync with smoke=true entries in
+        # tests/evaluation/models.yaml.  Adding a model here without
+        # flipping smoke=true means ci_gate2.py rejects --model with
+        # "not a smoke model"; the reverse means a smoke model runs in
+        # the legacy single-job path instead of being fanned out.
+        model:
+          - claude-sonnet-4-6
+          - gpt-4o
+          - deepseek-v4-flash
+          - kimi-k2-5
+          - llama3-70b-cerebras
     # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
     # calling, recovery synthesis, content sanitisation) MUST be caught
     # before they reach users — see PR #1255 / the May 2026 user UX
@@ -619,8 +633,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api --extra rag
 
-      - name: Run Gate 2 smoke scenarios and log scores (shard ${{ matrix.shard }})
-        run: uv run python -m tests.evaluation.ci_gate2 --shard ${{ matrix.shard }}
+      - name: Run Gate 2 smoke scenarios and log scores (shard ${{ matrix.shard }} × ${{ matrix.model }})
+        run: |
+          uv run python -m tests.evaluation.ci_gate2 \
+            --shard ${{ matrix.shard }} \
+            --model ${{ matrix.model }}
 
   # ─────────────────────────────────────────────────────────────
   # 6. Live LLM tests — release branches and manual triggers only.
