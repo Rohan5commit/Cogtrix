@@ -254,6 +254,7 @@ jobs:
           esac
           uv run pytest $TESTS -x -q --tb=short -n auto \
             -m "not agent_workflow and not live_llm and not docker and not benchmark" \
+            --timeout=120 \
             --ignore=tests/api \
             --ignore=tests/regression \
             --ignore-glob="tests/test_api_*"
