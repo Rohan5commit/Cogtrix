@@ -426,7 +426,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   gate2:
     name: Gate 2 — LLM smoke eval
-    needs: [filter, gate1]
+    needs: [filter, gate1, unit-tests]
     # No actions:write permission is needed.  This job used to call
     # ``gh run cancel`` on failure to abort sibling jobs and save CI
     # capacity, but that turned a real Gate 2 failure into
@@ -434,10 +434,10 @@ jobs:
     # across the platform.  PR #1276 silently merged because of that.
     # Now we let the job exit with conclusion=failure (default), which
     # both branch protection and CI Summary aggregation handle
-    # uniformly.  Sibling fail-fast is preserved passively: test-api
+    # uniformly.  Sibling fail-fast is preserved passively: api-tests
     # has needs: [filter, unit-tests, gate2] so it never starts after a Gate
-    # 2 failure.  A few parallel-job minutes (test, docker) may still
-    # burn — cheap on free CI compared to the cost of a silent merge.
+    # 2 failure.  gate2 also waits for unit-tests — if unit tests fail,
+    # gate2 is skipped, saving LLM API costs.
     if: >
       needs.filter.outputs.src == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
