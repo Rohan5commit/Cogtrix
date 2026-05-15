@@ -165,10 +165,15 @@ models:
   # GPT release Cerebras hosts).  Pricing is unknown to us at the time of
   # this entry — leaving prices unset opts this model out of the Gate 2
   # D2 cost-ceiling check, which is fine because actual usage stays well
-  # under the budgeted cents.  openrouter_model_id is intentionally
-  # unset: this entry is Cerebras-exclusive (OpenRouter does not have
-  # an identically-named slug), so Gate 2 fan-out tries CEREBRAS_API_KEY
-  # only and SKIPs gracefully when that key is missing.
+  # under the budgeted cents.
+  #
+  # ``openrouter_model_id: openai/gpt-oss-120b`` provides a fallback when
+  # the native CEREBRAS_API_KEY trips its 1M tokens-per-minute limit
+  # under the 4-parallel-cell Gate 2 fan-out (concurrent shards on the
+  # same Cerebras model burst past the TPM ceiling and 429 with
+  # ``token_quota_exceeded``).  Native is still tried first so we
+  # exercise the real Cerebras inference path; the fall-back kicks in
+  # only when rate limits or model-unavailable errors surface.
   - id: gpt-oss-120b-cerebras
     provider: openai_compatible
     display_name: "GPT-OSS 120B (Cerebras)"
@@ -177,3 +182,4 @@ models:
     env_key: CEREBRAS_API_KEY
     model_id: gpt-oss-120b
     base_url: https://api.cerebras.ai/v1
+    openrouter_model_id: openai/gpt-oss-120b
