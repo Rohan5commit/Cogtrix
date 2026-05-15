@@ -328,16 +328,25 @@ def test_run_gate2_smoke_falls_back_on_captured_auth_error(monkeypatch) -> None:
     """When ``run_scenario`` catches a 402/credits error and stuffs it into
     ``EvalResult.error``, ``_try_run_with_key`` must still recognize it and
     fall back to the next priority key — otherwise the entire scenario fails
-    on the first key when a later key would have worked."""
+    on the first key when a later key would have worked.
+
+    Native-key-first ordering interacts with this test: because the model
+    under test (gpt-4o) has ``env_key=OPENAI_API_KEY``, the OpenAI key is
+    tried before OpenRouter.  When OpenAI returns the captured 402, the
+    fallback path picks OpenRouter as the second key.  The fallback
+    *behaviour* the test pins is identical to before; only the key
+    ordering swaps.
+    """
     from tests.evaluation.runner import _KEY_PRIORITY
 
     for key in _KEY_PRIORITY:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-broke-value")
-    monkeypatch.setenv("OPENAI_API_KEY", "openai-good-value")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-good-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-broke-value")
 
-    # First call (OpenRouter) returns a 402-credits error in EvalResult.error.
-    # Second call (the next eligible key, OpenAI) returns a clean pass.
+    # First call (OpenAI, the model's native key) returns a 402-credits
+    # error in EvalResult.error.  Second call (OpenRouter, the fallback)
+    # returns a clean pass.
     call_count = {"n": 0}
 
     def fake_run_scenario(scenario, model, active_key=None):
@@ -359,7 +368,9 @@ def test_run_gate2_smoke_falls_back_on_captured_auth_error(monkeypatch) -> None:
         lambda scenario, result, judge_model="claude-sonnet-4-6": 1.0,
     )
 
-    # Use an OpenAI-keyed model so OPENAI_API_KEY is eligible as the second key.
+    # gpt-4o has env_key=OPENAI_API_KEY, so native-key-first routing tries
+    # OPENAI_API_KEY first.  OpenRouter is the fallback via its wildcard
+    # cover (the model has an openrouter_model_id).
     openai_model = ModelConfig(
         id="gpt-4o",
         provider="openai",
@@ -382,8 +393,8 @@ def test_run_gate2_smoke_falls_back_on_captured_auth_error(monkeypatch) -> None:
     ), f"Expected fallback to second key (n=2 calls), got n={call_count['n']}. Logs: {logs}"
     assert exit_code == 0, f"Fallback path should succeed; logs={logs}"
     assert any(
-        "KEY_FAIL" in line and "OPENROUTER_API_KEY" in line for line in logs
-    ), f"Expected KEY_FAIL log for OpenRouter; logs={logs}"
+        "KEY_FAIL" in line and "OPENAI_API_KEY" in line for line in logs
+    ), f"Expected KEY_FAIL log for native OPENAI_API_KEY; logs={logs}"
 
 
 def test_try_run_with_key_retries_on_transient_error(monkeypatch) -> None:
