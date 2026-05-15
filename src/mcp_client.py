@@ -796,12 +796,17 @@ class MCPManager:
 
         Runs as a long-lived asyncio Task so all connection operations share
         the correct task context, preventing anyio cancel-scope violations.
+        Exits when there are no connections AND no configs, or when the
+        manager is shutting down.
         """
         log = get_logger()
         while True:
             try:
                 await asyncio.sleep(self._HEARTBEAT_INTERVAL)
             except asyncio.CancelledError:
+                break
+            # Stop if the manager was garbage-collected without close_all().
+            if self._shutting_down or (not self._connections and not self._configs):
                 break
             for name, conn in list(self._connections.items()):
                 try:
