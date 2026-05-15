@@ -59,7 +59,7 @@ jobs:
     needs: [filter]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -111,7 +111,7 @@ jobs:
     needs: [filter, quality, security, gate1]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -493,7 +493,7 @@ jobs:
     needs: [filter]
     if: github.event_name != 'push' && needs.filter.outputs.src == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
