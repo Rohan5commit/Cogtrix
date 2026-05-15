@@ -589,7 +589,27 @@ jobs:
     # single ~$0.01–0.05 of LLM spend; the aggregate is identical to
     # the pre-fan-out cost (still ~$0.45 / run) — the saving is wall
     # time only.
-    timeout-minutes: 8
+    #
+    # 15-min job timeout (up from 8 min) accommodates two cases that
+    # occasionally need more headroom than the typical 1–5 min cell:
+    #
+    #   * Cerebras TPM 429 storms.  When CEREBRAS_API_KEY trips its
+    #     1M-tokens-per-minute limit under the 4-parallel-cell burst,
+    #     the runner falls back to OPENROUTER_API_KEY (per
+    #     openrouter_model_id on gpt-oss-120b-cerebras).  The
+    #     fallback chain plus OpenRouter's own routing latency
+    #     pushes some cells past 8 min on rough Cerebras days.
+    #
+    #   * kimi-k2-5 on the heaviest scenario
+    #     (regression_recovery_synthesis_no_meta_analysis, 240 s
+    #     timeout).  Empirical wall: 3 m 52 s on calm runs, > 8 min
+    #     under provider load.
+    #
+    # The happy-path wall is unchanged — successful cells still
+    # finish in 1–5 min and the matrix gates on the slowest cell
+    # regardless.  15 min only kicks in when a cell would otherwise
+    # be killed mid-fallback.
+    timeout-minutes: 15
     strategy:
       # Don't fail-fast: one cell's flake should not cancel the other
       # 19.  The summary job aggregates needs.gate2.result across the
