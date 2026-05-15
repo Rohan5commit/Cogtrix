@@ -16,6 +16,15 @@ os.environ.setdefault(
     "sqlite+aiosqlite:///:memory:",
 )
 
+# pytest-xdist (-n auto) creates multi-threaded worker processes.
+# test_python_exec.py uses multiprocessing.Process with the default
+# fork start method, but fork() is unsafe in a multi-threaded parent
+# (Python emits DeprecationWarning, and thread inheritance can cause
+# deadlocks).  Force spawn before any test imports multiprocessing.
+import multiprocessing
+
+multiprocessing.set_start_method("spawn", force=True)
+
 # Install the runtime warning filters BEFORE any langchain/langgraph
 # import.  ``_bootstrap`` imports ``langchain_core`` and then installs
 # ``ignore`` filters for the upstream PendingDeprecationWarning emitted
