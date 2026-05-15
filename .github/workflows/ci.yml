@@ -610,6 +610,32 @@ jobs:
     # regardless.  15 min only kicks in when a cell would otherwise
     # be killed mid-fallback.
     timeout-minutes: 15
+    # Cross-PR serialisation on (shard × model) cells.  Without this,
+    # two PRs running CI simultaneously would each fire all 20 cells
+    # at once, putting 8 concurrent requests on each provider
+    # (especially Cerebras's 1M-TPM ceiling) — a guaranteed 429
+    # storm.  Job-level concurrency keyed on the matrix combination
+    # caps each (shard, model) cell to ONE in-flight run repository-
+    # wide; a second PR's identically-keyed cell queues until the
+    # first one finishes.
+    #
+    # ``cancel-in-progress: false`` because each Gate 2 cell is
+    # expensive (~$0.01–0.05 of LLM spend) and produces signal we
+    # want to keep — cancelling mid-run discards both the spend and
+    # the regression-check signal.  Workflow-level concurrency
+    # (defined at file top) still handles the same-PR-push case by
+    # cancelling the entire older workflow run, which frees the
+    # job-level groups automatically.
+    #
+    # Trade-off: when N PRs overlap, worst-case wait for cell N is
+    # N × cell_wall.  With typical cells at 1–5 min and PR throughput
+    # of 2–3 concurrent, the queueing tax is ~5–15 min worst case
+    # for the last queued PR's slowest cell.  Acceptable today; if
+    # PR throughput grows, revisit by either reducing Cerebras
+    # matrix participation or moving Gate 2 to nightly.
+    concurrency:
+      group: gate2-${{ matrix.shard }}-${{ matrix.model }}
+      cancel-in-progress: false
     strategy:
       # Don't fail-fast: one cell's flake should not cancel the other
       # 19.  The summary job aggregates needs.gate2.result across the
