@@ -182,6 +182,8 @@ jobs:
                 tests/tools/test_self_improve.py
                 tests/tools/test_telegram.py
                 tests/test_regression_975.py
+                tests/tools/test_shell.py
+                tests/tools/test_http_request.py
               "
               ;;
             B)
@@ -357,9 +359,7 @@ jobs:
                 tests/test_verbosity.py
                 tests/test_workflows.py
                 tests/tools/test_exa_search.py
-                tests/tools/test_http_request.py
                 tests/tools/test_resolver.py
-                tests/tools/test_shell.py
               "
               ;;
           esac
