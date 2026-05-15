@@ -609,6 +609,80 @@ def test_run_gate2_smoke_default_emit_flushes_each_line() -> None:
     ), "run_gate2_smoke.emit default has drifted away from _flushing_print"
 
 
+# ── Key-routing: native API first, OpenRouter fallback ──────────────────────
+
+
+def test_candidate_keys_for_model_puts_native_first() -> None:
+    """A model's native env_key must be tried before OpenRouter.
+
+    Concrete case that motivated this routing: DeepSeek-V4-Flash uses
+    thinking mode and requires ``reasoning_content`` to be threaded
+    back on subsequent turns.  OpenRouter's pass-through does not
+    always preserve that field, so a multi-turn scenario gets a 400
+    from DeepSeek on turn 2.  Hitting the native DeepSeek API first
+    side-steps the regression and only falls back to OpenRouter if
+    DEEPSEEK_API_KEY is absent or rejected.
+    """
+    from tests.evaluation.ci_gate2 import _candidate_keys_for_model
+    from tests.evaluation.runner import ModelConfig
+
+    deepseek_model = ModelConfig(
+        id="deepseek-v4-flash",
+        provider="deepseek",
+        display_name="DeepSeek-V4-Flash",
+        tier="A",
+        smoke=True,
+        env_key="DEEPSEEK_API_KEY",
+        model_id="deepseek-chat",
+        openrouter_model_id="deepseek/deepseek-v4-flash",
+    )
+    full_keys = [
+        ("OPENROUTER_API_KEY", "or-x"),
+        ("CEREBRAS_API_KEY", "cb-x"),
+        ("DEEPSEEK_API_KEY", "ds-x"),
+        ("OPENAI_API_KEY", "oa-x"),
+        ("ANTHROPIC_API_KEY", "an-x"),
+    ]
+    ordered = _candidate_keys_for_model(full_keys, deepseek_model)
+    assert ordered[0][0] == "DEEPSEEK_API_KEY", (
+        "DeepSeek models must try DEEPSEEK_API_KEY before OpenRouter; "
+        f"got order {[k[0] for k in ordered]}"
+    )
+    # All other keys must still be present as fallbacks, in their original
+    # priority order (OpenRouter, Cerebras, OpenAI, Anthropic).
+    assert [k[0] for k in ordered[1:]] == [
+        "OPENROUTER_API_KEY",
+        "CEREBRAS_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ]
+
+
+def test_candidate_keys_for_model_falls_back_when_native_absent() -> None:
+    """When the native key is not in the environment, ordering is unchanged.
+
+    Preserves the "one OpenRouter key gets everything to work" property
+    for solo developers who only set ``OPENROUTER_API_KEY`` locally.
+    """
+    from tests.evaluation.ci_gate2 import _candidate_keys_for_model
+    from tests.evaluation.runner import ModelConfig
+
+    deepseek_model = ModelConfig(
+        id="deepseek-v4-flash",
+        provider="deepseek",
+        display_name="DeepSeek-V4-Flash",
+        tier="A",
+        smoke=True,
+        env_key="DEEPSEEK_API_KEY",
+        model_id="deepseek-chat",
+        openrouter_model_id="deepseek/deepseek-v4-flash",
+    )
+    # No DEEPSEEK_API_KEY in the candidate set — OpenRouter must remain
+    # the first choice via the wildcard cover.
+    only_openrouter = [("OPENROUTER_API_KEY", "or-x")]
+    assert _candidate_keys_for_model(only_openrouter, deepseek_model) == only_openrouter
+
+
 # ── Workflow guard: api-tests must be in the CI Summary failure loop ─────────
 
 

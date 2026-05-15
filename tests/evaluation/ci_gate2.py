@@ -147,6 +147,39 @@ def _eligible_models(
     return [m for m in models if m.env_key in covers]
 
 
+def _candidate_keys_for_model(
+    candidate_keys: list[tuple[str, str]],
+    model: ModelConfig,
+) -> list[tuple[str, str]]:
+    """Reorder candidate keys so the model's *native* env_key is tried first.
+
+    The global ``_KEY_PRIORITY`` defaults to OpenRouter first because that
+    one key can reach every model in the registry, simplifying CI setup.
+    But OpenRouter is a pass-through router and some provider features do
+    not survive cleanly across it.  Two concrete cases observed in
+    production CI runs:
+
+    * DeepSeek-V4-Flash uses *thinking mode* and returns a
+      ``reasoning_content`` field that the API requires on subsequent
+      turns.  OpenRouter's request shape does not always thread it
+      back, producing
+      ``400 The reasoning_content in the thinking mode must be passed
+      back to the API`` after the first tool-call turn.
+    * Cerebras's bespoke streaming behaviour also differs from
+      OpenRouter's normalised passthrough on some scenarios.
+
+    Native APIs are authoritative for their own models — they emit the
+    exact shape the provider expects to see back.  Trying native first
+    gives us the best fidelity; falling back to OpenRouter only when the
+    native key is unavailable preserves the "one key gets everything to
+    work" property for solo developers.
+    """
+    native = next((k for k in candidate_keys if k[0] == model.env_key), None)
+    if native is None:
+        return candidate_keys
+    return [native] + [k for k in candidate_keys if k[0] != model.env_key]
+
+
 def score_result(
     scenario: EvalScenario,
     result: EvalResult,
@@ -350,9 +383,14 @@ def run_gate2_smoke(
 
     for scenario in smoke_scenarios:
         for model in all_smoke_models:
-            # Try each candidate key in order until one works.
+            # Try each candidate key in order until one works.  Native
+            # provider keys (e.g. DEEPSEEK_API_KEY for deepseek-v4-flash)
+            # are tried before OpenRouter so model-specific features like
+            # DeepSeek's thinking-mode reasoning_content threading work
+            # against the authoritative API.  See
+            # _candidate_keys_for_model for the full rationale.
             result: EvalResult | None = None
-            for key in candidate_keys:
+            for key in _candidate_keys_for_model(candidate_keys, model):
                 eligible = _eligible_models([model], key)
                 if not eligible:
                     emit(
