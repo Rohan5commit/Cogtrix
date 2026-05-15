@@ -93,9 +93,7 @@ def _filter_scenarios_by_shard(
 ) -> list[EvalScenario]:
     """Return only the scenarios assigned to the given shard letter."""
     if shard not in _SHARD_MAP:
-        raise ScenarioShardError(
-            f"unknown shard {shard!r}; expected one of {sorted(_SHARD_MAP)}"
-        )
+        raise ScenarioShardError(f"unknown shard {shard!r}; expected one of {sorted(_SHARD_MAP)}")
 
     # Every scenario in the input must be covered by some shard, otherwise
     # the shard split would silently drop a scenario from CI coverage.
@@ -109,6 +107,7 @@ def _filter_scenarios_by_shard(
 
     target = _SHARD_MAP[shard]
     return [s for s in scenarios if s.id in target]
+
 
 # Judge score at or above this threshold is treated as pass. Mirrors the 0.5
 # cutoff used by tests/evaluation/judge.py:judge_result. The runner's binary
@@ -447,9 +446,7 @@ def main(argv: list[str] | None = None) -> int:
 
     all_smoke = [s for s in load_all_scenarios() if "smoke" in s.tags or not s.tags]
     shard_scenarios = _filter_scenarios_by_shard(all_smoke, args.shard)
-    _flushing_print(
-        f"[gate2] shard={args.shard} scenarios={[s.id for s in shard_scenarios]}"
-    )
+    _flushing_print(f"[gate2] shard={args.shard} scenarios={[s.id for s in shard_scenarios]}")
     return run_gate2_smoke(scenarios=shard_scenarios)
 
 
