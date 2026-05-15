@@ -36,6 +36,13 @@ uv.lock          @NorthlandPositronics/software-developers
 deploy/          @NorthlandPositronics/devops
 helm/            @NorthlandPositronics/devops
 tests/evaluation/ @NorthlandPositronics/devops
+# Gate 1 quality harness: critical-tier scenarios and the harness
+# code are part of the merge-gate (required status check), so
+# changes need devops review on the same footing as Gate 2.
+# Without this override the rule above (tests/ → software-developers)
+# would let any developer weaken Gate 1's critical-tier without
+# devops eyes.
+tests/quality/   @NorthlandPositronics/devops
 
 # ── Auto-updated files (no review required) ───────────────────────
 # Release-please writes this on each release run.  Listing the path

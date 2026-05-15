@@ -16,6 +16,15 @@ os.environ.setdefault(
     "sqlite+aiosqlite:///:memory:",
 )
 
+# pytest-xdist (-n auto) creates multi-threaded worker processes.
+# test_python_exec.py uses multiprocessing.Process with the default
+# fork start method, but fork() is unsafe in a multi-threaded parent
+# (Python emits DeprecationWarning, and thread inheritance can cause
+# deadlocks).  Force spawn before any test imports multiprocessing.
+import multiprocessing
+
+multiprocessing.set_start_method("spawn", force=True)
+
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
