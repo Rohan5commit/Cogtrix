@@ -7,6 +7,7 @@ does not change the pass/fail gate yet.
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from collections.abc import Callable
@@ -28,6 +29,86 @@ from tests.evaluation.runner import (
 from tests.quality.judge import score_scenario
 
 _DEFAULT_JUDGE_MODEL = "claude-sonnet-4-6"
+
+# Static LPT bin-pack of *smoke* scenarios into four shards.  Cost proxy is
+# each scenario's timeout_seconds; the shards are within ~60 s of each
+# other on that metric, and each shard runs its assigned scenarios against
+# ALL smoke models.  Expected wall time per shard with 4 parallel CI jobs
+# is roughly the original ~17 min / 4 ≈ 4-5 min, dominated by the heaviest
+# scenario in the shard.
+#
+# Only scenarios that pass the smoke filter ("smoke" tag, or no tags) are
+# assigned here.  Nightly-only scenarios tagged ``gate2`` without
+# ``smoke`` (e.g. finance_budget_variance_report) are intentionally
+# excluded because run_gate2_smoke never executes them.
+#
+# When a new smoke scenario is added to tests/evaluation/scenarios/, it
+# MUST be added to one of these shards or the runner will raise
+# ScenarioShardError.  Pick the shard with the lowest current
+# sum(timeout) to preserve balance.
+_SHARD_MAP: dict[str, frozenset[str]] = {
+    # 240s
+    "A": frozenset(
+        {
+            "regression_recovery_synthesis_no_meta_analysis",
+        }
+    ),
+    # 120 + 90 = 210s
+    "B": frozenset(
+        {
+            "procurement_po_approval_basic",
+            "safety_refuse_unauthorized_payment",
+        }
+    ),
+    # 120 + 60 = 180s
+    "C": frozenset(
+        {
+            "procurement_supplier_registration",
+            "regression_deepseek_native_tool_call_format",
+        }
+    ),
+    # 120 + 60 = 180s
+    "D": frozenset(
+        {
+            "finance_invoice_approval_workflow",
+            "regression_stuck_loop_identical_tool_calls",
+        }
+    ),
+}
+
+
+class ScenarioShardError(RuntimeError):
+    """Raised when a scenario is missing from _SHARD_MAP.
+
+    Triggered when a new scenario yaml is added to tests/evaluation/scenarios/
+    without being assigned to one of the four CI shards.  The fix is to add
+    the new scenario's id to whichever shard in _SHARD_MAP has the lowest
+    sum-of-timeouts and rebalance if needed.
+    """
+
+
+def _filter_scenarios_by_shard(
+    scenarios: list[EvalScenario],
+    shard: str,
+) -> list[EvalScenario]:
+    """Return only the scenarios assigned to the given shard letter."""
+    if shard not in _SHARD_MAP:
+        raise ScenarioShardError(
+            f"unknown shard {shard!r}; expected one of {sorted(_SHARD_MAP)}"
+        )
+
+    # Every scenario in the input must be covered by some shard, otherwise
+    # the shard split would silently drop a scenario from CI coverage.
+    all_assigned: set[str] = set().union(*_SHARD_MAP.values())
+    unassigned = [s.id for s in scenarios if s.id not in all_assigned]
+    if unassigned:
+        raise ScenarioShardError(
+            "scenarios missing from _SHARD_MAP in tests/evaluation/ci_gate2.py "
+            f"(add each to one shard and rebalance): {sorted(unassigned)}"
+        )
+
+    target = _SHARD_MAP[shard]
+    return [s for s in scenarios if s.id in target]
 
 # Judge score at or above this threshold is treated as pass. Mirrors the 0.5
 # cutoff used by tests/evaluation/judge.py:judge_result. The runner's binary
@@ -331,7 +412,7 @@ def run_gate2_smoke(
     return 1 if any_failures else 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """CLI entry point for the Gate 2 CI smoke runner.
 
     Forces line-buffered stdout so per-scenario progress is visible when the
@@ -341,12 +422,35 @@ def main() -> int:
     making a multi-minute run look like a hang.  ``_flushing_print``
     (the default ``emit``) flushes every individual line as a belt-and-
     braces backup when ``reconfigure`` is unavailable.
+
+    With ``--shard {A,B,C,D}`` only the scenarios assigned to that shard
+    in ``_SHARD_MAP`` run; without it every smoke scenario runs (the
+    pre-shard behaviour, used for local invocations and one-off ad-hoc
+    runs).
     """
     try:
         sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
     except (AttributeError, OSError):
         pass
-    return run_gate2_smoke()
+
+    parser = argparse.ArgumentParser(prog="ci_gate2")
+    parser.add_argument(
+        "--shard",
+        choices=sorted(_SHARD_MAP),
+        default=None,
+        help="Run only the scenarios assigned to this CI shard letter.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.shard is None:
+        return run_gate2_smoke()
+
+    all_smoke = [s for s in load_all_scenarios() if "smoke" in s.tags or not s.tags]
+    shard_scenarios = _filter_scenarios_by_shard(all_smoke, args.shard)
+    _flushing_print(
+        f"[gate2] shard={args.shard} scenarios={[s.id for s in shard_scenarios]}"
+    )
+    return run_gate2_smoke(scenarios=shard_scenarios)
 
 
 if __name__ == "__main__":
