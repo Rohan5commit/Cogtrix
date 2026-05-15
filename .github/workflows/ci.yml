@@ -363,7 +363,7 @@ jobs:
               "
               ;;
           esac
-          uv run pytest $TESTS -x -q --tb=short -n auto \
+          uv run pytest $TESTS -x -q --tb=short -n auto --dist=loadfile \
             -m "not agent_workflow and not live_llm and not docker and not benchmark" \
             --timeout=120 \
             --ignore=tests/api \

@@ -696,24 +696,6 @@ class MCPManager:
         # API alias for restart method (used by mcp.py routes)
         self.restart_server = self.restart
 
-    def __del__(self) -> None:
-        """Stop the background event loop when the manager is garbage-collected.
-
-        Tests may create MCPManager instances without calling close_all().
-        Without explicit cleanup, the daemon event-loop thread persists
-        until process exit, consuming system resources.  Under pytest-xdist
-        parallel workers, accumulated idle loops can cause shutdown hangs.
-        """
-        try:
-            with self._loop_lock:
-                self._shutting_down = True
-                loop = self._loop
-                self._loop = None
-            if loop is not None and not loop.is_closed():
-                loop.call_soon_threadsafe(loop.stop)
-        except Exception:
-            pass  # best-effort cleanup during GC
-
     # ── Internal event loop management ───────────────────────────────────────
 
     def _ensure_loop(self) -> None:
