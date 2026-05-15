@@ -412,76 +412,81 @@ jobs:
           case "${{ matrix.shard }}" in
             A)
               TESTS="
-                tests/api/test_admin.py
-                tests/api/test_billing.py
-                tests/api/test_security_fixes.py
-                tests/api/test_metrics.py
-                tests/test_api_auth_complete.py
-                tests/test_api_auth_security.py
-                tests/test_api_health_complete.py
-                tests/test_api_phase1.py
-                tests/test_api_phase2.py
+                tests/test_api_rag_config_system.py
+                tests/test_api_phase6.py
+                tests/test_api_messages_complete.py
+                tests/test_api_rag_complete.py
                 tests/test_api_phase3.py
-                tests/test_api_phase4.py
-                tests/test_api_oidc.py
-                tests/test_api_saml.py
-                tests/test_api_scim.py
+                tests/test_api_phase5.py
+                tests/api/test_security_fixes.py
+                tests/test_api_ldap.py
+                tests/test_api_organization.py
+                tests/test_api_system_complete.py
+                tests/test_api_workspace_config.py
+                tests/test_api_org_context.py
+                tests/test_api_enforcement.py
+                tests/test_api_memory_history_path.py
+                tests/test_api_rag_index.py
               "
               ;;
             B)
               TESTS="
-                tests/api/test_cross_org_isolation.py
-                tests/api/test_jit.py
-                tests/api/test_saml.py
-                tests/api/test_ldap.py
-                tests/api/test_postgresql.py
-                tests/api/test_wizard_sessions_lock.py
-                tests/api/test_config_locks.py
-                tests/test_api_sessions_complete.py
-                tests/test_api_sessions_messages.py
-                tests/test_api_messages_complete.py
-                tests/test_api_phase5.py
-                tests/test_api_phase6.py
                 tests/test_api_phase7.py
-                tests/test_api_workspaces.py
-                tests/test_api_workspace_config.py
-                tests/test_api_organization.py
-                tests/test_api_organizations_members.py
+                tests/test_api_phase4.py
+                tests/test_api_auth_complete.py
+                tests/test_api_auth_security.py
+                tests/test_api_oidc.py
+                tests/api/test_ldap.py
+                tests/test_api_saml.py
+                tests/api/test_cross_org_isolation.py
                 tests/test_api_org_scoped_queries.py
-                tests/test_api_org_migration_path.py
-                tests/test_api_org_context.py
-                tests/test_api_cross_org_isolation.py
                 tests/test_api_cross_workspace.py
+                tests/test_api_workspaces.py
                 tests/regression/test_scim_cross_org_isolation.py
+                tests/test_api_org_migration_path.py
+                tests/test_api_users_org_scoping.py
+                tests/api/test_config_locks.py
               "
               ;;
             C)
               TESTS="
-                tests/test_api_tools_complete.py
-                tests/test_api_rag_complete.py
-                tests/test_api_rag_config_system.py
-                tests/test_api_rag_index.py
                 tests/test_api_mcp_config_complete.py
-                tests/test_api_ws_assistant.py
+                tests/test_api_sessions_messages.py
                 tests/test_api_workflows_complete.py
+                tests/test_api_tools_complete.py
+                tests/api/test_billing.py
+                tests/test_api_quota.py
                 tests/test_api_users_complete.py
-                tests/test_api_users_org_scoping.py
-                tests/test_api_teams.py
-                tests/test_api_plans.py
-                tests/test_api_tasks.py
-                tests/test_api_system_complete.py
-                tests/test_api_usage.py
-                tests/test_api_rate_limit.py
-                tests/test_api_enforcement.py
-                tests/test_api_db_url_resolution.py
-                tests/test_api_memory_complete.py
-                tests/test_api_memory_history_path.py
+                tests/test_api_phase1.py
                 tests/test_api_jit.py
-                tests/test_api_ldap.py
+                tests/test_api_plans.py
+                tests/test_api_organizations_members.py
+                tests/api/test_jit.py
+                tests/test_api_rate_limit.py
+                tests/api/test_metrics.py
+              "
+              ;;
+            D)
+              TESTS="
+                tests/test_api_sessions_complete.py
+                tests/test_api_ws_assistant.py
+                tests/api/test_admin.py
+                tests/test_api_scim.py
+                tests/test_api_phase2.py
+                tests/test_api_tasks.py
+                tests/test_api_memory_complete.py
+                tests/test_api_teams.py
+                tests/test_api_health_complete.py
+                tests/api/test_postgresql.py
+                tests/test_api_cross_org_isolation.py
+                tests/test_api_usage.py
+                tests/api/test_saml.py
+                tests/test_api_db_url_resolution.py
+                tests/api/test_wizard_sessions_lock.py
               "
               ;;
           esac
-          uv run pytest $TESTS -x -q --tb=short \
+          uv run pytest $TESTS -n auto --dist=loadfile --maxfail=5 -q --tb=short \
             -m "not agent_workflow and not live_llm and not docker and not benchmark"
 
   # ─────────────────────────────────────────────────────────────
