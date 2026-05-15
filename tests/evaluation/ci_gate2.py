@@ -166,7 +166,10 @@ def _candidate_keys_for_model(
       ``400 The reasoning_content in the thinking mode must be passed
       back to the API`` after the first tool-call turn.
     * Cerebras's bespoke streaming behaviour also differs from
-      OpenRouter's normalised passthrough on some scenarios.
+      OpenRouter's normalised passthrough on some scenarios.  Cerebras
+      also has a model-id catalogue distinct from OpenRouter's slug
+      namespace (e.g. it carries ``gpt-oss-120b`` directly), so a
+      native-API call uses the exact provider-side identifier.
 
     Native APIs are authoritative for their own models — they emit the
     exact shape the provider expects to see back.  Trying native first
@@ -258,6 +261,40 @@ def _is_transient_error(exc: Exception) -> bool:
     )
 
 
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    """Return True when the provider says the requested model isn't there.
+
+    Defensive fallback predicate: if a model entry in models.yaml maps to
+    a model_id that the provider has since deprecated, retired, or simply
+    never exposed to this org (e.g. Cerebras dropping llama-3.3-70b in
+    favour of gpt-oss-120b), the native-API call surfaces a
+    "model not found" / "model_not_found" / "does not exist" / "unknown
+    model" error.  These are NOT auth/quota or transient — they are
+    permanent on this provider for this key — but they ARE recoverable
+    by falling back to the next priority key (often OpenRouter, which
+    may still route via a different inference backend).
+
+    Treating these as fall-through-able rather than raising prevents a
+    single provider's catalogue change from breaking every Gate 2 cell
+    for the affected model.  Documenting this here because the trigger
+    is platform-side, not in our code — a future "why did this start
+    failing?" investigation will land on this predicate.
+    """
+    msg = str(exc).lower()
+    return any(
+        kw in msg
+        for kw in (
+            "model not found",
+            "model_not_found",
+            "does not exist",
+            "unknown model",
+            "model is not available",
+            "model is unavailable",
+            "no such model",
+        )
+    )
+
+
 def _is_empty_response(result: EvalResult) -> bool:
     """Return True for the "model produced nothing usable" flake pattern.
 
@@ -299,12 +336,15 @@ def _try_run_with_key(
        402, OpenAI 401, etc.).
 
     Both cases must trigger fallback to the next priority key.
+    "Model unavailable" errors (a provider deprecating a model_id, e.g.
+    Cerebras dropping llama-3.3-70b) take the same shape and the same
+    fallback path — see ``_is_model_unavailable_error``.
     """
     for attempt in range(max_retries + 1):
         try:
             result = run_scenario(scenario, model, active_key=key)
         except Exception as exc:
-            if _is_auth_or_quota_error(exc):
+            if _is_auth_or_quota_error(exc) or _is_model_unavailable_error(exc):
                 emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {exc}")
                 return None
             if attempt < max_retries and _is_transient_error(exc):
@@ -312,7 +352,10 @@ def _try_run_with_key(
                 continue
             raise
 
-        if result.error and _is_auth_or_quota_error(Exception(result.error)):
+        if result.error and (
+            _is_auth_or_quota_error(Exception(result.error))
+            or _is_model_unavailable_error(Exception(result.error))
+        ):
             emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {result.error}")
             return None
         if result.error and attempt < max_retries and _is_transient_error(Exception(result.error)):

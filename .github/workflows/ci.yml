@@ -608,7 +608,7 @@ jobs:
           - gpt-4o
           - deepseek-v4-flash
           - kimi-k2-5
-          - llama3-70b-cerebras
+          - gpt-oss-120b-cerebras
     # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions (tool
     # calling, recovery synthesis, content sanitisation) MUST be caught
     # before they reach users — see PR #1255 / the May 2026 user UX

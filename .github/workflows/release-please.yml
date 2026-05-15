@@ -183,7 +183,7 @@ jobs:
             gpt-4o
             deepseek-v4-flash
             kimi-k2-5
-            llama3-70b-cerebras
+            gpt-oss-120b-cerebras
           )
           declare -a CONTEXTS=(
             "Source branch must be next"

@@ -658,6 +658,43 @@ def test_candidate_keys_for_model_puts_native_first() -> None:
     ]
 
 
+def test_is_model_unavailable_error_recognises_common_shapes() -> None:
+    """``_is_model_unavailable_error`` is the fall-back predicate that
+    rescues a Gate 2 cell when a provider has retired a model_id behind
+    our back (the Cerebras llama-3.3-70b → gpt-oss-120b transition in
+    May 2026 was the motivating case).
+
+    The check is keyword-based against ``str(exc).lower()``, so any
+    shape that includes one of the recognised phrases must trip.  This
+    test pins the keyword set so a future tightening (e.g. requiring
+    an HTTP status code in the string) cannot regress the predicate
+    silently.
+    """
+    from tests.evaluation.ci_gate2 import _is_model_unavailable_error
+
+    positives = [
+        "Error code: 400 - {'error': {'message': 'model not found', 'code': 'model_not_found'}}",
+        "Model llama-3.3-70b does not exist on this endpoint.",
+        "unknown model: gpt-oss-120b",
+        "model is not available in your region",
+        "no such model registered",
+    ]
+    for msg in positives:
+        assert _is_model_unavailable_error(Exception(msg)), msg
+
+    # Negatives — common errors that should NOT trip the predicate, so
+    # they continue to follow their normal handling paths
+    # (auth/quota / transient / strict-gate failure).
+    negatives = [
+        "401 Unauthorized",
+        "Connection reset by peer",
+        "Recursion limit of 25 reached",
+        "Scenario timed out after 90s",
+    ]
+    for msg in negatives:
+        assert not _is_model_unavailable_error(Exception(msg)), msg
+
+
 def test_candidate_keys_for_model_falls_back_when_native_absent() -> None:
     """When the native key is not in the environment, ordering is unchanged.
 

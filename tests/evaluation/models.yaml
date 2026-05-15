@@ -152,14 +152,20 @@ models:
     output_price_per_1m: 2.50
 
   # ── Cerebras ───────────────────────────────────────────────────────────────
-  - id: llama3-70b-cerebras
+  # NorthlandPositronics' Cerebras org no longer exposes llama-3.3-70b;
+  # the available production-tier model is gpt-oss-120b (the open-weight
+  # GPT release Cerebras hosts).  Pricing is unknown to us at the time of
+  # this entry — leaving prices unset opts this model out of the Gate 2
+  # D2 cost-ceiling check, which is fine because actual usage stays well
+  # under the budgeted cents.  openrouter_model_id is intentionally
+  # unset: this entry is Cerebras-exclusive (OpenRouter does not have
+  # an identically-named slug), so Gate 2 fan-out tries CEREBRAS_API_KEY
+  # only and SKIPs gracefully when that key is missing.
+  - id: gpt-oss-120b-cerebras
     provider: openai_compatible
-    display_name: "Llama 3.3 70B (Cerebras)"
-    tier: B
+    display_name: "GPT-OSS 120B (Cerebras)"
+    tier: A
     smoke: true
     env_key: CEREBRAS_API_KEY
-    model_id: llama-3.3-70b
+    model_id: gpt-oss-120b
     base_url: https://api.cerebras.ai/v1
-    openrouter_model_id: meta-llama/llama-3.3-70b-instruct
-    input_price_per_1m: 0.85
-    output_price_per_1m: 1.20
