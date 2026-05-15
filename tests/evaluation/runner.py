@@ -49,6 +49,7 @@ _SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 
 _KEY_PRIORITY = [
     "OPENROUTER_API_KEY",
+    "FIREWORKS_API_KEY",
     "CEREBRAS_API_KEY",
     "DEEPSEEK_API_KEY",
     "OPENAI_API_KEY",
@@ -62,6 +63,7 @@ _CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
 # OPENROUTER_API_KEY can satisfy any model that has openrouter_model_id.
 _KEY_COVERS: dict[str, set[str]] = {
     "OPENROUTER_API_KEY": {"*"},  # wildcard — covers all models via routing
+    "FIREWORKS_API_KEY": {"FIREWORKS_API_KEY"},
     "CEREBRAS_API_KEY": {"CEREBRAS_API_KEY"},
     "DEEPSEEK_API_KEY": {"DEEPSEEK_API_KEY"},
     "OPENAI_API_KEY": {"OPENAI_API_KEY"},

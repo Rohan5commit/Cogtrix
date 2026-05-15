@@ -654,30 +654,20 @@ jobs:
           - gpt-4o
           - deepseek-v4-flash
           - kimi-k2-5
-          - gpt-oss-120b-cerebras
-    # Hard-gate by default: a Gate 2 failure blocks merge.  LLM
-    # regressions (tool calling, recovery synthesis, content
-    # sanitisation) MUST be caught before they reach users — see
-    # PR #1255 / the May 2026 user UX disaster for why advisory mode
-    # is the wrong default.  If a specific model proves persistently
-    # flaky on stable code, prefer removing it from the smoke set in
+          - gpt-oss-20b-fireworks
+    # Hard-gate: a Gate 2 failure blocks merge.  LLM regressions
+    # (tool calling, recovery synthesis, content sanitisation) MUST
+    # be caught before they reach users — see PR #1255 / the May
+    # 2026 user UX disaster for why advisory mode is the wrong
+    # default.  If a specific model proves persistently flaky on
+    # stable code, remove it from the smoke set in
     # tests/evaluation/models.yaml; do not relax this default.
-    #
-    # Per-cell exception: ``gpt-oss-120b-cerebras`` cells are marked
-    # advisory (continue-on-error=true) because Cerebras's TPM
-    # ceiling routinely 429s the parallel matrix and the OpenRouter
-    # fallback chain pushes those cells past the per-job timeout on
-    # provider-load days.  The model is kept in the smoke matrix so
-    # we still exercise Cerebras inference when it works, but
-    # failures on Cerebras cells alone no longer block merge.  The
-    # other 16 cells (Claude, GPT-4o, DeepSeek, Kimi) remain
-    # hard-gating.  Reassess once Cerebras's reliability improves or
-    # an alternative open-weight provider replaces it.
-    continue-on-error: ${{ matrix.model == 'gpt-oss-120b-cerebras' }}
+    continue-on-error: false
     env:
       # Keys tried in priority order — first present and valid key wins.
       # See tests/evaluation/runner.py:_KEY_PRIORITY for the fallback chain.
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
