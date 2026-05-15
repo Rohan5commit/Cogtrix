@@ -659,7 +659,7 @@ jobs:
       - name: Dump Gemma container logs (on failure)
         if: failure()
         run: |
-          CONTAINER_ID=$(docker ps -a --filter "ancestor=ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest" -q | head -A)
+          CONTAINER_ID=$(docker ps -a --filter "ancestor=ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest" -q | head -1)
           if [ -n "$CONTAINER_ID" ]; then
             echo "=== Gemma container logs ==="
             docker logs "$CONTAINER_ID" 2>&1 | tail -100
