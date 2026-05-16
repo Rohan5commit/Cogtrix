@@ -658,6 +658,79 @@ def _has_incompleteness_signal(text: str) -> bool:
     return False
 
 
+# Past-tense action verbs at the start of numbered or bulleted list items.
+# Used to detect hallucinated-completion summaries where the model claims
+# "1. Notified the VP..." without actually calling notify_approver.
+_PAST_TENSE_LIST_VERB_RE = re.compile(
+    r"^\s*(?:\d+[.)]|[-*•])\s+([A-Z][a-z]{2,}(?:ied|ed))\b",
+    re.MULTILINE,
+)
+
+
+def _is_hallucinated_completion(
+    message: Any,
+    messages: typing.Sequence[Any],
+    available_tool_names: list[str],
+) -> bool:
+    """Return True when the final response claims past-tense completion
+    of an action whose corresponding tool was never actually called.
+
+    Pattern observed on gpt-oss-20b for finance_invoice_approval_workflow:
+
+        1. Classified as "medium" tier (amount $12,500).
+        2. Routed to the VP-level approval queue.
+        3. Notified the VP for review.   ← notify_approver never called
+
+    The standard ``_is_action_intent`` detector matches only future-tense
+    intent leads ("I'll notify", "Let me..."); past-tense passive claims
+    slip past it.  A weaker/cheaper model that confabulates a completion
+    summary without executing every required step would otherwise reach
+    the user, fail scenario assertions, and burn the run budget with no
+    recovery cycle.
+
+    Heuristic:
+    1. Find past-tense verbs at the start of numbered/bulleted list items
+       in the final text response.
+    2. For each verb, derive a stem by stripping ``ed`` / ``ied``.
+    3. If the stem appears in an *available* tool name, AND that tool was
+       not called in the conversation, treat as hallucinated completion.
+
+    Stem-matching is intentionally permissive ("notif" matches
+    ``notify_approver``); the false-positive ceiling is bounded by the
+    "in the available tool list" check — a verb that doesn't correspond
+    to any tool the agent could have called never triggers.
+    """
+    if getattr(message, "tool_calls", None):
+        return False
+    content = getattr(message, "content", "")
+    if not isinstance(content, str) or not content.strip():
+        return False
+
+    verbs = _PAST_TENSE_LIST_VERB_RE.findall(content)
+    if not verbs:
+        return False
+
+    called_names: set[str] = set()
+    for m in messages:
+        for tc in getattr(m, "tool_calls", None) or []:
+            name = tc.get("name") if isinstance(tc, dict) else None
+            if name:
+                called_names.add(name.lower())
+
+    available_lower = [t.lower() for t in available_tool_names]
+
+    for verb in verbs:
+        stem = re.sub(r"(?:ied|ed)$", "", verb.lower())
+        if len(stem) < 4:
+            # Too short to disambiguate ("Read"-ed → "read" is fine but
+            # "Set"-? doesn't end in ed/ied so won't match anyway).
+            continue
+        for tool_name in available_lower:
+            if stem in tool_name and tool_name not in called_names:
+                return True
+    return False
+
+
 _PHANTOM_TOOL_MARKUP_RE = re.compile(
     r"<\s*(?:function_calls|invoke|Call|antml:function_calls)\b",
     re.IGNORECASE,
@@ -2476,6 +2549,14 @@ def build_agent_graph(
                     pass  # skip nudge — agent handled the error gracefully
                 else:
                     return "handle_action_intent"
+
+            # Hallucinated completion: model wrote a past-tense summary
+            # ("Notified the VP...") claiming it called a tool that it never
+            # actually invoked. Route through the same retry/synthesis path
+            # so the model gets a chance to execute the missing step.
+            _available_names = [getattr(t, "name", "") for t in (active_tools_list or [])]
+            if _is_hallucinated_completion(last, msgs, _available_names):
+                return "handle_action_intent"
 
         return END
 
