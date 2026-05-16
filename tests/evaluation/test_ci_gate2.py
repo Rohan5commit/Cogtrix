@@ -821,54 +821,40 @@ def _extract_test_paths_from_job(ci_yml_text: str, job_name: str) -> set[str]:
     return set(re.findall(r"(tests/[A-Za-z0-9_/]+\.py)", job_block))
 
 
-def test_api_tests_shards_cover_all_api_files() -> None:
-    """Every API test file on disk must appear in exactly one api-tests shard.
+def test_api_tests_shard_files_exist() -> None:
+    """Every test file listed in an api-tests A-D shard must exist on disk.
 
-    Guards against the silent-coverage-drop pattern: a new
-    ``tests/test_api_*.py`` or ``tests/api/test_*.py`` file gets
-    added, but nobody updates ci.yml's case block, so the new tests
-    never run in CI and a regression sneaks through.  The reverse —
-    a shard listing a file that no longer exists — is also caught.
-
-    The single regression file ``tests/regression/test_scim_cross_org_isolation.py``
-    is intentionally treated as part of the API surface because the
-    api-tests case block explicitly includes it (cross-org isolation
-    coverage that doesn't fit the test_api_ naming pattern).
+    With shard E added as a runtime-computed catch-all (find +
+    comm -23), the previous "every API test file on disk must be in
+    some shard" assertion is no longer needed — any file not in A-D
+    automatically lands in E.  The remaining guard is stale-entry
+    detection: a typo or rename that leaves a deleted file referenced
+    in A-D would cause pytest to error out at collection time on the
+    affected shard.  Catch that earlier with a clearer message.
     """
     repo = Path(__file__).parents[2]
     ci_yml = repo / ".github" / "workflows" / "ci.yml"
 
-    on_disk: set[str] = set()
-    on_disk.update(str(p.relative_to(repo)) for p in (repo / "tests" / "api").glob("test_*.py"))
-    on_disk.update(str(p.relative_to(repo)) for p in repo.glob("tests/test_api_*.py"))
-    regression_file = "tests/regression/test_scim_cross_org_isolation.py"
-    if (repo / regression_file).exists():
-        on_disk.add(regression_file)
-
-    in_shards = _extract_test_paths_from_job(ci_yml.read_text(), "api-tests")
-
-    missing_from_ci = sorted(on_disk - in_shards)
-    extras_in_ci = sorted(in_shards - on_disk)
-    assert not missing_from_ci, (
-        f"API test files on disk not in any api-tests shard: {missing_from_ci}.  "
-        f"Add each to one shard in .github/workflows/ci.yml (jobs.api-tests) "
-        f"and rebalance with `wc -l` as the cost proxy."
-    )
-    assert not extras_in_ci, (
-        f"api-tests case block references files that no longer exist: {extras_in_ci}.  "
-        f"Remove them from .github/workflows/ci.yml (jobs.api-tests)."
+    referenced = _extract_test_paths_from_job(ci_yml.read_text(), "api-tests")
+    missing = sorted(p for p in referenced if not (repo / p).exists())
+    assert not missing, (
+        f"api-tests A-D case block references files that no longer exist: {missing}.  "
+        f"Remove them from .github/workflows/ci.yml (jobs.api-tests).  "
+        f"(Note: shard E would still pick up any on-disk api test file not in A-D — "
+        f"this guard only catches stale paths pointing to deleted files.)"
     )
 
 
 def test_unit_tests_shard_files_exist() -> None:
-    """Every test file listed in a unit-tests shard must exist on disk.
+    """Every test file listed in a unit-tests A-D shard must exist on disk.
 
-    Lighter sibling of ``test_api_tests_shards_cover_all_api_files``.
-    The unit-tests "expected set" is hard to define declaratively
-    because unit-tests excludes several subtrees by marker (eval,
-    agent_workflow, docker, benchmark), so this guard catches only
-    the more dangerous direction: a typo or stale entry in the case
-    block that silently drops a file from coverage.
+    With shard E added as a runtime-computed catch-all (find +
+    comm -23), the previous "new files silently skipped" concern is
+    handled at CI time: anything not in A-D and not under
+    api/regression/test_api_* lands in shard E automatically.  This
+    guard catches the remaining failure mode — A-D listing a path
+    that no longer exists on disk, which would error out at pytest
+    collection time on the affected shard.
     """
     repo = Path(__file__).parents[2]
     ci_yml = repo / ".github" / "workflows" / "ci.yml"

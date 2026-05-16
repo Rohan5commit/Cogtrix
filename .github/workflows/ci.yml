@@ -120,7 +120,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [A, B, C, D]
+        # Shards A-D carry explicit, LPT-balanced file lists.  Shard E
+        # is the catch-all: every test_*.py under tests/ that is not
+        # explicitly assigned to A-D and not in an api/regression
+        # subtree lands here automatically, so a newly-added top-level
+        # test file is never silently skipped by CI.  Files that
+        # accumulate in E should be migrated into A-D for balance.
+        shard: [A, B, C, D, E]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -138,9 +144,9 @@ jobs:
 
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: |
-          case "${{ matrix.shard }}" in
-            A)
-              TESTS="
+          # Per-shard file lists declared up front so shard E can
+          # compute its complement at runtime via comm -23.
+          TESTS_A="
                 tests/auth/test_middleware.py
                 tests/memory/test_code.py
                 tests/memory/test_context_lifecycle.py
@@ -184,9 +190,7 @@ jobs:
                 tests/tools/test_semantic_tool_index.py
                 tests/tools/test_shell.py
               "
-              ;;
-            B)
-              TESTS="
+          TESTS_B="
                 tests/assistant/test_handler_isolation.py
                 tests/evaluation/test_ci_gate2.py
                 tests/evaluation/test_eval_ci.py
@@ -243,9 +247,7 @@ jobs:
                 tests/tools/test_telegram.py
                 tests/tools/test_whatsapp.py
               "
-              ;;
-            C)
-              TESTS="
+          TESTS_C="
                 tests/analysis/test_session_metrics.py
                 tests/auth/test_permissions.py
                 tests/auth/test_permissions_boundary.py
@@ -304,9 +306,7 @@ jobs:
                 tests/tools/test_self_improve.py
                 tests/tools/test_serpapi_search.py
               "
-              ;;
-            D)
-              TESTS="
+          TESTS_D="
                 tests/auth/test_permissions_security.py
                 tests/bench/test_concurrent_sessions.py
                 tests/bench/test_load_200_sessions.py
@@ -365,6 +365,30 @@ jobs:
                 tests/tools/test_slack_tools.py
                 tests/tools/test_thread_safety.py
               "
+
+          # Shard selector.  E is the catch-all: every test_*.py under
+          # tests/ that is not explicitly assigned to A-D and not in
+          # an api/regression subtree.  comm -23 keeps only paths that
+          # appear in the on-disk find but not in the A-D union.
+          case "${{ matrix.shard }}" in
+            A) TESTS="$TESTS_A" ;;
+            B) TESTS="$TESTS_B" ;;
+            C) TESTS="$TESTS_C" ;;
+            D) TESTS="$TESTS_D" ;;
+            E)
+              KNOWN=$(printf '%s\n' $TESTS_A $TESTS_B $TESTS_C $TESTS_D | sort -u | grep -v '^$' || true)
+              ALL=$(find tests -type f -name "test_*.py" \
+                -not -path "tests/api/*" \
+                -not -path "tests/regression/*" \
+                -not -path "tests/test_api_*" \
+                | sort -u)
+              TESTS=$(comm -23 <(echo "$ALL") <(echo "$KNOWN"))
+              if [ -z "$(echo "$TESTS" | tr -d '[:space:]')" ]; then
+                echo "Shard E: zero files — every eligible unit test is explicitly assigned to A-D."
+                exit 0
+              fi
+              echo "Shard E picked up these files (consider migrating into A-D):"
+              echo "$TESTS" | sed 's/^/  /'
               ;;
           esac
           uv run pytest $TESTS -x -q --tb=short -n auto --dist=loadfile \
@@ -397,7 +421,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [A, B, C, D]
+        # Shards A-D carry explicit, LPT-balanced file lists.  Shard E
+        # is the catch-all: any tests/api/test_*.py, tests/test_api_*.py,
+        # or tests/regression/test_scim_*.py file not explicitly
+        # assigned to A-D lands here, so a newly-added api test is
+        # never silently skipped by CI.
+        shard: [A, B, C, D, E]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -415,9 +444,9 @@ jobs:
 
       - name: Run API integration tests (shard ${{ matrix.shard }})
         run: |
-          case "${{ matrix.shard }}" in
-            A)
-              TESTS="
+          # Per-shard file lists declared up front so shard E can
+          # compute its complement at runtime via comm -23.
+          TESTS_A="
                 tests/test_api_rag_config_system.py
                 tests/test_api_phase6.py
                 tests/test_api_messages_complete.py
@@ -434,9 +463,7 @@ jobs:
                 tests/test_api_memory_history_path.py
                 tests/test_api_rag_index.py
               "
-              ;;
-            B)
-              TESTS="
+          TESTS_B="
                 tests/test_api_phase7.py
                 tests/test_api_phase4.py
                 tests/test_api_auth_complete.py
@@ -453,9 +480,7 @@ jobs:
                 tests/test_api_users_org_scoping.py
                 tests/api/test_config_locks.py
               "
-              ;;
-            C)
-              TESTS="
+          TESTS_C="
                 tests/test_api_mcp_config_complete.py
                 tests/test_api_sessions_messages.py
                 tests/test_api_workflows_complete.py
@@ -471,9 +496,7 @@ jobs:
                 tests/test_api_rate_limit.py
                 tests/api/test_metrics.py
               "
-              ;;
-            D)
-              TESTS="
+          TESTS_D="
                 tests/test_api_sessions_complete.py
                 tests/test_api_ws_assistant.py
                 tests/api/test_admin.py
@@ -490,6 +513,32 @@ jobs:
                 tests/test_api_db_url_resolution.py
                 tests/api/test_wizard_sessions_lock.py
               "
+
+          # Shard selector.  E is the catch-all: any api test file
+          # (tests/api/test_*.py, tests/test_api_*.py, or
+          # tests/regression/test_scim_*.py) not explicitly assigned
+          # to A-D.  Detected dynamically via find + comm -23, never
+          # hardcoded — a new api test file lands here automatically.
+          case "${{ matrix.shard }}" in
+            A) TESTS="$TESTS_A" ;;
+            B) TESTS="$TESTS_B" ;;
+            C) TESTS="$TESTS_C" ;;
+            D) TESTS="$TESTS_D" ;;
+            E)
+              KNOWN=$(printf '%s\n' $TESTS_A $TESTS_B $TESTS_C $TESTS_D | sort -u | grep -v '^$' || true)
+              ALL=$( \
+                find tests/api -type f -name "test_*.py" 2>/dev/null; \
+                find tests -maxdepth 1 -type f -name "test_api_*.py" 2>/dev/null; \
+                find tests/regression -type f -name "test_scim_*.py" 2>/dev/null \
+              )
+              ALL=$(echo "$ALL" | sort -u)
+              TESTS=$(comm -23 <(echo "$ALL") <(echo "$KNOWN"))
+              if [ -z "$(echo "$TESTS" | tr -d '[:space:]')" ]; then
+                echo "Shard E: zero files — every api test is explicitly assigned to A-D."
+                exit 0
+              fi
+              echo "Shard E picked up these files (consider migrating into A-D):"
+              echo "$TESTS" | sed 's/^/  /'
               ;;
           esac
           uv run pytest $TESTS -n auto --dist=loadfile --maxfail=5 -q --tb=short \

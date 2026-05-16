@@ -966,13 +966,21 @@ class TestHardDeleteRowcount:
                 connect_args={"check_same_thread": False},
                 poolclass=StaticPool,
             )
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-            async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-            async with async_session() as session:
-                repo = SessionRepository(session)
-                deleted = await repo.hard_delete(str(uuid.uuid4()))
-                return deleted
+            try:
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+                async with async_session() as session:
+                    repo = SessionRepository(session)
+                    deleted = await repo.hard_delete(str(uuid.uuid4()))
+                    return deleted
+            finally:
+                # Must dispose before asyncio.run() closes its loop, otherwise
+                # the aiosqlite worker thread outlives the loop holding futures
+                # bound to it — and later fires "Event loop is closed" against
+                # whichever test happens to be running when the worker next
+                # attempts call_soon_threadsafe.
+                await engine.dispose()
 
         result = asyncio.run(_run())
         assert result is False, "hard_delete must return False for non-existent session (BUG-246)"
@@ -996,16 +1004,19 @@ class TestHardDeleteRowcount:
                 connect_args={"check_same_thread": False},
                 poolclass=StaticPool,
             )
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-            async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-            async with async_session() as session:
-                repo = SessionRepository(session)
-                record = await repo.create(user_id="u1", name="test")
-                await session.commit()
-                deleted = await repo.hard_delete(record.id)
-                await session.commit()
-                return deleted
+            try:
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+                async with async_session() as session:
+                    repo = SessionRepository(session)
+                    record = await repo.create(user_id="u1", name="test")
+                    await session.commit()
+                    deleted = await repo.hard_delete(record.id)
+                    await session.commit()
+                    return deleted
+            finally:
+                await engine.dispose()
 
         result = asyncio.run(_run())
         assert result is True, "hard_delete must return True when a row was deleted"
