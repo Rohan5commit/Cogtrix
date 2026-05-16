@@ -450,19 +450,15 @@ def build_call_model_node(
             msgs.append(
                 HumanMessage(
                     content=(
-                        "[THINKING BREAK — most tools temporarily disabled this round]\n"
+                        "[THINKING BREAK — tools disabled this round]\n"
                         "Recent attempts are not producing new information. "
-                        "Choose ONE of the following and act on it:\n\n"
-                        "(a) Produce a final answer for the user now, drawing on your "
-                        "own knowledge where the tools have come up empty. Do not call "
-                        "any tools. Write the answer directly — do not narrate your "
-                        "approach, do not enumerate what failed, do not list alternative "
-                        "methods. Just answer the question.\n"
-                        "(b) Call request_tools to load a different tool that would help, "
-                        "then use it on the next round. All other tools are restored next "
-                        "round.\n\n"
-                        "If you call a tool, emit a structured tool_call — do not write "
-                        "the tool invocation as XML inside text content."
+                        "Stop and produce the final answer for the user now, drawing on "
+                        "your own knowledge of the topic where the tools have come up "
+                        "empty.\n\n"
+                        "Write the answer directly — do not narrate your approach, do "
+                        "not enumerate what failed, do not list alternative methods. "
+                        "Just answer the question.\n\n"
+                        "Tools are restored on the next round if you still need them."
                     )
                 )
             )
