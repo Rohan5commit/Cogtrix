@@ -346,15 +346,15 @@ You: Send the analysis to bob on Telegram
 ## Using Docker Compose
 
 A production-ready `docker-compose.yml` is included in the repository at
-[`docker/docker-compose.yml`](docker/docker-compose.yml). It includes Cogtrix
-with Telegram support pre-configured.
+[`docker/docker-compose.yml`](docker/docker-compose.yml). It includes the
+Cogtrix API, Web UI, Waha (WhatsApp gateway), and an MCP filesystem server.
+Telegram is **not** included in the compose file.
 
-To enable Telegram in a Docker deployment, set the `COGTRIX_TELEGRAM_TOKEN`
-environment variable on the Cogtrix container:
+To use Telegram alongside a Docker deployment, set the `COGTRIX_TELEGRAM_TOKEN`
+environment variable on the Cogtrix container (e.g. in `config/cogtrix.env`):
 
-```yaml
-environment:
-  COGTRIX_TELEGRAM_TOKEN: "7123456789:AAHb2Txq-..."
+```bash
+COGTRIX_TELEGRAM_TOKEN="7123456789:AAHb2Txq-..."
 ```
 
 You can combine Telegram and WhatsApp in the same deployment -- both sets of tools will be available simultaneously.
