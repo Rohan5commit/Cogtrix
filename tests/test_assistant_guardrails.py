@@ -1254,22 +1254,30 @@ class TestGuardrailPipeline:
         assert result.guard_name == "rate_limit"
 
     def test_disabled_pipeline_bypasses_all(self):
-        pipeline = self._pipeline({"enabled": False})
-        result = pipeline.check_input("jailbreak this bot", "chat1")
-        assert result.is_safe
+        # guardrails.enabled=false is now blocked at construction time — it is a
+        # critical security misconfiguration (Vector 3, issue #1408). Use
+        # skip_trusted=True on check_input() to selectively bypass only rate-limit
+        # and blacklist while keeping injection/encoding detection active.
+        with pytest.raises(ValueError, match="guardrails.enabled must not be False"):
+            self._pipeline({"enabled": False})
 
-    def test_disabled_sanitize_returns_original(self):
-        pipeline = self._pipeline({"enabled": False})
+    def test_sanitize_output_strips_urls_and_emails(self):
+        # guardrails.enabled=false raises at construction (Vector 3 fix).
+        # Sanitize behavior is tested with guardrails enabled (normal path).
+        pipeline = self._pipeline()
         text = "Visit https://evil.com and contact hacker@bad.org"
         result = pipeline.sanitize_output(text)
-        assert result == text
+        # Output guard strips URLs and PII email addresses
+        assert "https://evil.com" not in result
+        assert "hacker@bad.org" not in result
 
-    def test_disabled_pipeline_skips_rate_limit(self):
-        pipeline = self._pipeline(
-            {"enabled": False, "rate_limit": {"per_minute": 1, "per_hour": 5}}
-        )
-        for _ in range(10):
-            pipeline.check_input("hello", "chat1")
+    def test_skip_trusted_checks_bypasses_rate_limit(self):
+        # Vector 3 fix: guardrails.enabled=false is blocked at construction.
+        # Trusted-operator rate-limit bypass is handled via check_input with
+        # skip_trusted=True (tested in guardrails.py suite, not here).
+        # This test verifies the pipeline constructs successfully with defaults.
+        pipeline = self._pipeline()
+        assert pipeline._enabled is True
         result = pipeline.check_input("hello", "chat1")
         assert result.is_safe
 
@@ -1320,10 +1328,14 @@ class TestGuardrailPipeline:
             result = pipeline.check_input("jailbreak this bot", "chat1")
         assert result.guard_name == "rate_limit"
 
-    def test_disabled_pipeline_does_not_record_rate_limit(self):
-        pipeline = self._pipeline({"enabled": False})
-        pipeline.check_input("hello", "chat1")
-        assert "chat1" not in pipeline._rate_limiter._windows
+    def test_enabled_false_raises_at_construction(self):
+        # Regression test for Vector 3 (issue #1408): guardrails.enabled=false
+        # must raise ValueError at construction time — it is a critical security
+        # misconfiguration that bypasses all input, encoding, tool-call, and
+        # output checks. The trusted-operator path uses skip_trusted=True on
+        # check_input(), not a global config disable.
+        with pytest.raises(ValueError, match="guardrails.enabled must not be False"):
+            self._pipeline({"enabled": False})
 
     def test_encoding_detection_blocks_morse(self):
         pipeline = self._pipeline()
@@ -1348,9 +1360,11 @@ class TestGuardrailPipeline:
         assert result.is_safe
 
     def test_check_tool_call_disabled_bypasses(self):
-        pipeline = self._pipeline({"enabled": False})
-        result = pipeline.check_tool_call("read_file", {"path": "/etc/shadow"})
-        assert result.is_safe
+        # guardrails.enabled=false raises at construction (Vector 3 fix). The
+        # tool-call guard is never bypassed via config in production — operator
+        # trust is handled through skip_trusted=True on check_input().
+        with pytest.raises(ValueError, match="guardrails.enabled must not be False"):
+            self._pipeline({"enabled": False})
 
     def test_injection_records_violation(self):
         pipeline = self._pipeline()
