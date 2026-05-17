@@ -573,12 +573,14 @@ class TestConcurrentExtractProtection:
     def test_concurrent_extract_errors_and_add_error_no_race(self):
         """_extract_errors() + add_error() concurrently must not raise.
 
-        _extract_errors() is called from update() after _mode_lock is released.
-        add_error() is called directly. Both modify self._recent_errors under
-        _mode_lock. The test isolates the actual lock contention by having both
-        threads call add_error() directly — the RLock is re-entrant so the same
-        thread can nest calls, but two threads calling add_error() concurrently
-        must serialize correctly.
+        _extract_errors() is called from update() while _mode_lock is held
+                (update() wraps the extract calls inside its locked block at lines 446-451).
+                add_error() is called directly. Both modify self._recent_errors under
+                _mode_lock. The test isolates lock contention by having two threads call
+                add_error() concurrently — the lock must serialize correctly.
+                Note: _mode_lock is a plain threading.Lock(), not RLock, so _extract_files
+                and _extract_errors rely on the caller (update()) to hold the lock rather
+                than acquiring it internally — consistent with the _add_error_locked pattern.
         """
         import threading
 
