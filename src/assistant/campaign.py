@@ -15,6 +15,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -206,6 +207,7 @@ class CampaignManager:
         self._channels: dict[str, Any] = {}  # Set via set_channels()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._executor: ThreadPoolExecutor | None = None
         self._load()
 
     # -- Dependency injection (break circular refs) -------------------------
@@ -300,6 +302,8 @@ class CampaignManager:
             goal = campaign.goal
 
         results: dict[str, str] = {}
+        futures: list[tuple[str, Any]] = []  # (contact_name, future)
+
         for target in targets:
             if target.status not in ("pending",):
                 results[target.contact_name] = f"skipped ({target.status})"
@@ -319,26 +323,49 @@ class CampaignManager:
             with self._lock:
                 target.status = "active"
 
+            def _do_send(
+                _contact: str,
+                _channel: Any,
+                _chat_id: str,
+                _instructions: str,
+                _t: CampaignTarget,
+            ) -> tuple[str, str]:
+                try:
+                    framed = f"[Campaign outbound — goal: {goal}]\n{_instructions}"
+                    _response, msg_id = self._handler.handle_outbound(
+                        contact_name=_contact,
+                        instructions=framed,
+                        channel=_channel,
+                        chat_id=_chat_id,
+                    )
+                    with self._lock:
+                        _t.last_outbound_at = time.time()
+                    return (_contact, "sent" if msg_id else "send_failed")
+                except Exception as exc:
+                    log.warning("Failed to send outbound to %s: %s", _contact, exc)
+                    with self._lock:
+                        _t.status = "pending"
+                    return (_contact, f"error: {exc}")
+
+            if self._executor is not None:
+                fut = self._executor.submit(
+                    _do_send, target.contact_name, channel_obj, target.chat_id, instructions, target
+                )
+                futures.append((target.contact_name, fut))
+            else:
+                # Fallback: executor not started (campaign manager idle) — run synchronously
+                contact_name, status = _do_send(
+                    target.contact_name, channel_obj, target.chat_id, instructions, target
+                )
+                results[contact_name] = status
+
+        # Wait for all async sends to complete
+        for contact_name, fut in futures:
             try:
-                framed = f"[Campaign outbound — goal: {goal}]\n{instructions}"
-                _response, msg_id = self._handler.handle_outbound(
-                    contact_name=target.contact_name,
-                    instructions=framed,
-                    channel=channel_obj,
-                    chat_id=target.chat_id,
-                )
-                with self._lock:
-                    target.last_outbound_at = time.time()
-                results[target.contact_name] = "sent" if msg_id else "send_failed"
+                _, status = fut.result()
+                results[contact_name] = status
             except Exception as exc:
-                log.warning(
-                    "Failed to send outbound to %s: %s",
-                    target.contact_name,
-                    exc,
-                )
-                with self._lock:
-                    target.status = "pending"
-                results[target.contact_name] = f"error: {exc}"
+                results[contact_name] = f"error: {exc}"
 
         self.save()
         return results
@@ -434,6 +461,9 @@ class CampaignManager:
                     "CampaignManager.start() called before set_handler(); wire dependencies first"
                 )
             self._stop_event.clear()
+            self._executor = ThreadPoolExecutor(
+                thread_name_prefix="campaign-outbound",
+            )
             self._thread = threading.Thread(
                 target=self._follow_up_loop,
                 daemon=True,
@@ -448,6 +478,9 @@ class CampaignManager:
         if self._thread is not None:
             self._thread.join(timeout=10)
             self._thread = None
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=False)
+            self._executor = None
         log.info("CampaignManager stopped")
 
     def _follow_up_loop(self) -> None:
@@ -508,9 +541,14 @@ class CampaignManager:
                 self._send_follow_up(campaign, target)
 
     def _send_follow_up(self, campaign: Campaign, target: CampaignTarget) -> None:
-        """Send a follow-up message for a target that hasn't replied."""
+        """Send a follow-up message for a target that hasn't replied.
+
+        Submits work to the shared ThreadPoolExecutor so the follow-up dispatch
+        loop is not blocked by slow LLM calls. Matches the executor pattern used
+        by DeferralManager._reprocess_callback in service.py.
+        """
         channel_obj = self._channels.get(target.channel)
-        if channel_obj is None or self._handler is None:
+        if channel_obj is None or self._handler is None or self._executor is None:
             return
 
         follow_up_num = target.follow_ups_sent + 1
@@ -520,7 +558,21 @@ class CampaignManager:
             f"Send an appropriate follow-up based on the conversation history "
             f"and the original instructions: {campaign.instructions}"
         )
+        self._executor.submit(
+            lambda c=campaign, t=target, ch=channel_obj, f=framed, n=follow_up_num: (
+                self._do_follow_up(c, t, ch, f, n)
+            ),
+        )
 
+    def _do_follow_up(
+        self,
+        campaign: Campaign,
+        target: CampaignTarget,
+        channel_obj: Any,
+        framed: str,
+        follow_up_num: int,
+    ) -> None:
+        """Work function for executor — performs the actual handle_outbound call."""
         try:
             _resp, msg_id = self._handler.handle_outbound(
                 contact_name=target.contact_name,
