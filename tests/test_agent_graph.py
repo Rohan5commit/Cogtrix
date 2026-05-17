@@ -1690,6 +1690,114 @@ class TestDuplicateToolCallDetection:
         for msg in tool_msgs:
             assert "Duplicate" not in msg.content
 
+    def test_parallel_duplicate_tool_call_invoked_once(self):
+        """Two identical parallel tool calls must invoke the tool only once (BUG-1293)."""
+        call_1 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c1"}
+        call_2 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c2"}
+        ai_msg = AIMessage(content="", tool_calls=[call_1, call_2], id="m1")
+        final = AIMessage(content="done", id="m2")
+
+        mock_tool = MagicMock()
+        mock_tool.name = "echo_tool"
+        mock_tool.invoke.return_value = ToolMessage(
+            content="world", tool_call_id="c1", name="echo_tool"
+        )
+
+        mock_llm = _make_mock_llm([ai_msg, final])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="go")]})
+
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 2
+        assert mock_tool.invoke.call_count == 1  # BUG-1293 fix validation
+        # One result should be the cached duplicate
+        assert any("Duplicate call" in m.content for m in tool_msgs)
+        assert all("world" in m.content for m in tool_msgs)
+
+    def test_parallel_duplicate_tool_call_with_slow_invoke(self):
+        """Wide race window: slow tool still invoked only once (BUG-1293)."""
+        call_1 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c1"}
+        call_2 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c2"}
+        ai_msg = AIMessage(content="", tool_calls=[call_1, call_2], id="m1")
+        final = AIMessage(content="done", id="m2")
+
+        mock_tool = MagicMock()
+        mock_tool.name = "echo_tool"
+
+        def _slow_invoke(inp, *a, **kw):
+            time.sleep(0.05)  # widen the TOCTOU window
+            return ToolMessage(content="world", tool_call_id=inp["id"], name="echo_tool")
+
+        mock_tool.invoke.side_effect = _slow_invoke
+
+        mock_llm = _make_mock_llm([ai_msg, final])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="go")]})
+
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 2
+        assert mock_tool.invoke.call_count == 1  # BUG-1293 fix validation
+        assert any("Duplicate call" in m.content for m in tool_msgs)
+        assert all("world" in m.content for m in tool_msgs)
+
+    def test_parallel_duplicate_tool_call_exception_cleans_pending(self):
+        """If the first parallel call raises, the sentinel is removed so retries work."""
+        call_1 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c1"}
+        call_2 = {"name": "echo_tool", "args": {"text": "hello"}, "id": "c2"}
+        ai_msg = AIMessage(content="", tool_calls=[call_1, call_2], id="m1")
+        final = AIMessage(content="done", id="m2")
+
+        mock_tool = MagicMock()
+        mock_tool.name = "echo_tool"
+
+        _call_count = 0
+
+        def _flaky_invoke(inp, *a, **kw):
+            nonlocal _call_count
+            _call_count += 1
+            if _call_count == 1:
+                raise RuntimeError("first call fails")
+            return ToolMessage(content="world", tool_call_id=inp["id"], name="echo_tool")
+
+        mock_tool.invoke.side_effect = _flaky_invoke
+
+        mock_llm = _make_mock_llm([ai_msg, final])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="go")]})
+
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 2
+        # One call failed, the other succeeded; second should NOT be blocked by stale sentinel
+        assert mock_tool.invoke.call_count == 2
+        success_msgs = [m for m in tool_msgs if "world" in m.content]
+        assert len(success_msgs) == 1
+        error_msgs = [m for m in tool_msgs if "Error executing" in m.content]
+        assert len(error_msgs) == 1
+
 
 class TestIdenticalErrorStuckDetection:
     """Tests for identical-error stuck detection in process_tools."""
