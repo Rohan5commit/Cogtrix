@@ -523,3 +523,94 @@ class TestCodeTimestamps:
 
         for msg in m2._messages:
             assert m2._get_msg_ts(msg) is not None
+
+
+class TestConcurrentExtractProtection:
+    """Regression tests for issue #1341: _extract_files and _extract_errors
+    must acquire _mode_lock before reading/writing shared mutable state."""
+
+    def test_concurrent_update_and_set_file_context_no_race(self):
+        """update() + set_file_context() concurrently must not raise RuntimeError.
+
+        Before the fix, _extract_files() was called outside _mode_lock in update(),
+        and set_file_context() modifies self._files under _mode_lock. The TOCTOU
+        gap meant concurrent callers could hit 'dictionary changed size during
+        iteration' or silently lose file tracking entries.
+        """
+        import threading
+
+        manager = CodeDevelopmentMemoryManager(MockStore(), "test")
+        manager.load()
+
+        errors = []
+        barrier = threading.Barrier(2)
+
+        def updater():
+            try:
+                barrier.wait()
+                for _ in range(50):
+                    manager.update("Q", "A")
+            except Exception as exc:
+                errors.append(("update", exc))
+
+        def setter():
+            try:
+                barrier.wait()
+                for i in range(50):
+                    manager.set_file_context(f"file_{i}.py")
+            except Exception as exc:
+                errors.append(("set_file_context", exc))
+
+        t1 = threading.Thread(target=updater)
+        t2 = threading.Thread(target=setter)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert errors == [], f"Concurrent access raised: {errors}"
+
+    def test_concurrent_extract_errors_and_add_error_no_race(self):
+        """_extract_errors() + add_error() concurrently must not raise.
+
+        _extract_errors() is called from update() after _mode_lock is released.
+        add_error() is called directly. Both modify self._recent_errors under
+        _mode_lock. The test isolates the actual lock contention by having both
+        threads call add_error() directly — the RLock is re-entrant so the same
+        thread can nest calls, but two threads calling add_error() concurrently
+        must serialize correctly.
+        """
+        import threading
+
+        manager = CodeDevelopmentMemoryManager(MockStore(), "test")
+        manager.load()
+
+        errors = []
+        barrier = threading.Barrier(2)
+
+        def adder1():
+            try:
+                barrier.wait()
+                for i in range(50):
+                    manager.add_error(f"Error-A-{i}")
+            except Exception as exc:
+                errors.append(("adder1", exc))
+
+        def adder2():
+            try:
+                barrier.wait()
+                for i in range(50):
+                    manager.add_error(f"Error-B-{i}")
+            except Exception as exc:
+                errors.append(("adder2", exc))
+
+        t1 = threading.Thread(target=adder1)
+        t2 = threading.Thread(target=adder2)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+
+        assert t1.is_alive() is False, "adder1 thread did not finish"
+        assert t2.is_alive() is False, "adder2 thread did not finish"
+        assert errors == [], f"Concurrent access raised: {errors}"
