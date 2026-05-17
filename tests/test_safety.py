@@ -441,9 +441,9 @@ class TestRunConfirmationPromptExtended:
                 pass
 
         result = run_confirmation_prompt("my_tool", {}, _NoneUI())
-        assert result == ConfirmationResult.DENIED_ONCE, (
-            "None from read_choice() must return DENIED_ONCE"
-        )
+        assert (
+            result == ConfirmationResult.DENIED_ONCE
+        ), "None from read_choice() must return DENIED_ONCE"
 
     def test_none_choice_logs_warning(self, caplog):
         """read_choice() returning None must log a WARNING mentioning the tool name."""
@@ -474,9 +474,9 @@ class TestRunConfirmationPromptExtended:
         warning_records = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert warning_records, "Expected at least one WARNING log record when read_choice is None"
         combined = " ".join(r.getMessage() for r in warning_records)
-        assert "dangerous_tool" in combined, (
-            f"WARNING must mention the tool name 'dangerous_tool'; got: {combined!r}"
-        )
+        assert (
+            "dangerous_tool" in combined
+        ), f"WARNING must mention the tool name 'dangerous_tool'; got: {combined!r}"
 
 
 class TestConfirmationLockModel:
