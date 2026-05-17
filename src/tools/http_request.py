@@ -45,6 +45,23 @@ _BLOCKED_HEADERS: frozenset[str] = frozenset(
 )
 
 
+def _sanitize_error(exc: Exception, fallback: str = "Request failed") -> str:
+    """Return a safe, user-comprehensible error message with no library internals."""
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "Request timed out"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Connection failed"
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = getattr(exc.response, "status_code", None)
+        if status:
+            return f"HTTP error {status}"
+        return "HTTP error"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "Request failed"
+    log.debug("Unexpected error in http tool: %s", exc, exc_info=True)
+    return fallback
+
+
 class HttpGetInput(BaseModel):
     """Input schema for HTTP GET requests."""
 
@@ -139,7 +156,12 @@ def _is_blocked_ip(ip_str: str) -> bool:
     if ip in _CGNAT_NETWORK:
         return True
     return (
-        ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
     )
 
 
@@ -488,12 +510,12 @@ def http_get(
         return f"Error: Request timed out after {timeout} seconds"
     except requests.exceptions.ConnectionError as e:
         _record_failure(url)
-        return f"Error: Connection failed - {e}"
+        return f"Error: {_sanitize_error(e)}"
     except requests.exceptions.RequestException as e:
-        return f"Error: Request failed - {e}"
+        return f"Error: {_sanitize_error(e)}"
     except Exception as e:  # noqa: BLE001
         log.debug("Unexpected error: %s", e, exc_info=True)
-        return f"Error ({type(e).__name__}): {e}"
+        return f"Error: {_sanitize_error(e)}"
 
 
 def http_post(
@@ -598,12 +620,12 @@ def http_post(
         return f"Error: Request timed out after {timeout} seconds"
     except requests.exceptions.ConnectionError as e:
         _record_failure(url)
-        return f"Error: Connection failed - {e}"
+        return f"Error: {_sanitize_error(e)}"
     except requests.exceptions.RequestException as e:
-        return f"Error: Request failed - {e}"
+        return f"Error: {_sanitize_error(e)}"
     except Exception as e:  # noqa: BLE001
         log.debug("Unexpected error: %s", e, exc_info=True)
-        return f"Error ({type(e).__name__}): {e}"
+        return f"Error: {_sanitize_error(e)}"
 
 
 # Tool configurations for registry

@@ -7,6 +7,52 @@ Includes hybrid memory support:
 - **Incremental summary**: older messages are summarised by the LLM
 - **Vector recall** (optional): evicted messages are embedded for
   semantic retrieval, improving long-term awareness
+
+Lock architecture
+-----------------
+The memory subsystem uses two locks with a strict acquisition hierarchy.
+All lock usage across the three mode subclasses (conversation, code, reasoning)
+and this base class must follow this contract.
+
+``_hybrid_lock`` (this class / manager.py)
+    Protects shared hybrid memory state: the message list (``_messages``),
+    rolling summary fields (``_summary``, ``_summary_msg_idx``,
+    ``_summary_last_updated_at``, ``_tokens_since_summary``), tier cache
+    (``_tier_cache``, ``_tier_cache_ready``), vector store, facts store, and
+    the background job future (``_bg_future``).
+
+``_mode_lock`` (each mode subclass / modes/*.py)
+    Protects mode-specific state. Each subclass (ConversationMemoryManager,
+    CodeMemoryManager, ReasoningMemoryManager) owns its own ``_mode_lock``
+    instance; there is no shared ``_mode_lock`` across modes.
+
+Acquisition order
+    Modes call ``super()`` methods (e.g. ``super().clear()``) from within a
+    ``with self._mode_lock:`` block. The base class then acquires
+    ``_hybrid_lock``, creating the nesting ``_mode_lock`` → ``_hybrid_lock``.
+    The single comment documenting this order lives in
+    ``modes/reasoning.py:643-645``.
+
+Lock nesting order:  _mode_lock  →  _hybrid_lock
+
+    Correct (outer → inner)::
+
+        with self._mode_lock:          # mode subclass
+            ...
+            super().clear()            # acquires _hybrid_lock inside
+
+    Incorrect (inner → outer)::
+
+        with self._hybrid_lock:        # base class
+            ...
+            self._mode_lock.acquire()  # would violate the hierarchy
+
+Invariant: never acquire ``_mode_lock`` while holding ``_hybrid_lock``.
+All base-class methods that need mode-specific data must be called by the
+caller (who holds ``_mode_lock``), not the other way around.
+
+All 37 ``with self._hybrid_lock:`` sites in this file and the ~62
+``with self._mode_lock:`` sites in the mode subclasses adhere to this order.
 """
 
 import atexit
@@ -140,6 +186,11 @@ class BaseMemoryManager(ABC):
         self._loaded = False
         # Set by prepare_context(); consumed by update() for the human message
         self._pending_user_ts: str | None = None
+        # Snapshot of the most recent _pending_user_ts value, set alongside
+        # _pending_user_ts in prepare_context() and never cleared. Used by
+        # concurrent regression tests to verify timestamps were captured
+        # before update() clears _pending_user_ts (issue #1344).
+        self._captured_user_ts: str | None = None
 
         # ── Hybrid memory state ──────────────────────────────────────
         self._llm: Any = None  # set via set_llm()
@@ -1416,6 +1467,10 @@ class BaseMemoryManager(ABC):
 
         Resets to initial state. Override to clear mode-specific data.
         Default is a no-op (subclasses should call super().clear()).
+
+        Locking: acquires ``_hybrid_lock``. When called from a mode subclass
+        (``with self._mode_lock: ... super().clear()``), the lock nesting
+        follows ``_mode_lock`` → ``_hybrid_lock`` (see module-level docstring).
         """
         self.join_background()
         self._reset_summary_state()

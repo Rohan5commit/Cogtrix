@@ -22,6 +22,20 @@ _APP_DIR: Path = Path(__file__).resolve().parent.parent.parent
 # and kept in sync via the setter functions.
 _extra_allowed_dirs: list[Path] = []
 
+# Whitelisted env vars passed to subprocess — excludes all secret-bearing vars.
+# Issue #1239.
+_ALLOWED_ENV_KEYS = frozenset({"PATH", "HOME", "TERM", "LANG", "LC_ALL", "PWD", "USER"})
+
+
+def _safe_env() -> dict[str, str]:
+    """Return a sanitized environment dict for subprocess execution.
+
+    Only whitelisted, non-secret variables are included.  This prevents API keys,
+    database credentials, and other secrets inherited from the parent process
+    from leaking into shell command output or being accessible to the child.
+    """
+    return {k: v for k, v in os.environ.items() if k in _ALLOWED_ENV_KEYS}
+
 
 def _resolve_allowed_dirs() -> list[Path]:
     """Return the current list of allowed root directories for shell operations."""
@@ -192,6 +206,11 @@ def execute_shell_command(
             "Error: Command substitution via backticks is blocked for security. "
             "Use a safe alternative or split the command into separate steps."
         )
+    if "<(" in command or ">(" in command:
+        return (
+            "Error: Command substitution via <() or >() process substitution is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
 
     # Validate and clamp timeout
     timeout = min(max(1, timeout), 300)
@@ -227,6 +246,7 @@ def execute_shell_command(
                 cwd=cwd,
                 shell=True,  # nosec B602
                 start_new_session=True,
+                env=_safe_env(),  # nosec B605 — _safe_env strips secrets
             )
         else:
             # Simple command — use shlex.split for cleaner execution
@@ -241,6 +261,7 @@ def execute_shell_command(
                 text=True,
                 cwd=cwd,
                 start_new_session=True,
+                env=_safe_env(),
             )
 
         _SAFETY_CAP = 50_000
