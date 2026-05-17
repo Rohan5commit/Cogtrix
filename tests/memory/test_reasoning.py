@@ -593,8 +593,6 @@ class TestReasoningClearDeadlockRegression:
 
     def test_clear_and_prepare_context_no_deadlock(self, manager):
         """clear() and prepare_context() running concurrently must not deadlock."""
-        import threading
-
         clear_exc = []
         clear_done = threading.Event()
         barrier = threading.Barrier(2)
@@ -627,8 +625,6 @@ class TestReasoningClearDeadlockRegression:
 
     def test_clear_blocks_on_mode_lock_then_completes(self, manager):
         """clear() must block when _mode_lock is held, then complete when released."""
-        import threading
-
         clear_exc = []
         clear_done = threading.Event()
         start_gate = threading.Barrier(2)
@@ -685,8 +681,6 @@ class TestTokensSinceSummaryLockRegression:
 
     def test_concurrent_updates_serialized_by_hybrid_lock(self):
         """Two threads calling update() concurrently must not raise or corrupt counter."""
-        import threading
-
         _ensure_registration()
         manager = ReasoningMemoryManager(MockStore(), "test")
         manager.load()
