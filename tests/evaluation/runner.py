@@ -345,7 +345,14 @@ def _build_llm(
         return ChatGoogleGenerativeAI(model=model.model_id, google_api_key=api_key, **kwargs)
 
     if model.provider == "deepseek":
-        return ChatOpenAI(
+        # Use the factory so _DeepSeekChatModel (reasoning_content preservation)
+        # is selected automatically for api.deepseek.com. Direct ChatOpenAI
+        # instantiation bypasses the subclass and causes HTTP 400 on turn ≥ 2
+        # for thinking-mode models (deepseek-reasoner / deepseek-v4-flash).
+        from src.providers import create_chat_model
+
+        return create_chat_model(
+            "openai",
             model=model.model_id,
             api_key=api_key,
             base_url="https://api.deepseek.com/v1",
