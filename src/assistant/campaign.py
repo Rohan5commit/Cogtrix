@@ -548,7 +548,7 @@ class CampaignManager:
         by DeferralManager._reprocess_callback in service.py.
         """
         channel_obj = self._channels.get(target.channel)
-        if channel_obj is None or self._handler is None or self._executor is None:
+        if channel_obj is None or self._handler is None:
             return
 
         follow_up_num = target.follow_ups_sent + 1
@@ -558,11 +558,17 @@ class CampaignManager:
             f"Send an appropriate follow-up based on the conversation history "
             f"and the original instructions: {campaign.instructions}"
         )
-        self._executor.submit(
-            lambda c=campaign, t=target, ch=channel_obj, f=framed, n=follow_up_num: (
-                self._do_follow_up(c, t, ch, f, n)
-            ),
-        )
+        if self._executor is not None:
+            self._executor.submit(
+                lambda c=campaign, t=target, ch=channel_obj, f=framed, n=follow_up_num: (
+                    self._do_follow_up(c, t, ch, f, n)
+                ),
+            )
+        else:
+            # Fallback: executor not started (e.g. test calling _process_follow_ups
+            # directly without start()) — run synchronously so existing callers are
+            # not broken.  Matches the fallback pattern used in launch().
+            self._do_follow_up(campaign, target, channel_obj, framed, follow_up_num)
 
     def _do_follow_up(
         self,
