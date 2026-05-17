@@ -1098,6 +1098,11 @@ def _execute_code_internal(
     try:
         transformed_code = _add_loop_limits(transformed_code)
     except Exception:
+        _logger.warning(
+            "Loop limiter AST transformation failed; rejecting code without "
+            "iteration limits. Subprocess timeout still applies.",
+            exc_info=True,
+        )
         return {
             "success": False,
             "error": "Code contains complex loop structures that could not be safely bounded",

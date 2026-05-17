@@ -274,6 +274,20 @@ class TestLoopLimiterRejectsOnFailure:
         assert result["success"] is False
         assert "could not be safely bounded" in result["error"]
 
+    def test_add_loop_limits_failure_logs_warning(self, monkeypatch, caplog):
+        """If _add_loop_limits raises, a warning must be logged."""
+
+        def _boom(_code):
+            raise RuntimeError("AST explosion")
+
+        monkeypatch.setattr("src.tools.python_exec._add_loop_limits", _boom)
+
+        with caplog.at_level("WARNING", logger="cogtrix.python_exec"):
+            _execute_code_internal("x = 1 + 1", {})
+
+        assert "Loop limiter AST transformation failed" in caplog.text
+        assert "AST explosion" in caplog.text
+
 
 class TestCodeSafetyChecks:
     def test_blocks_eval(self):
