@@ -523,3 +523,43 @@ class TestCodeTimestamps:
 
         for msg in m2._messages:
             assert m2._get_msg_ts(msg) is not None
+
+
+class TestConcurrentUpdateClearRegression:
+    """Regression tests for issue #1342.
+
+    update() must not access self._messages outside _mode_lock after
+    appending, or concurrent clear() / update() calls can see torn
+    state.
+    """
+
+    def test_concurrent_update_and_clear_no_race(self):
+        """10 threads × 100 iterations of update()+clear() — no exceptions."""
+        import threading
+
+        manager = CodeDevelopmentMemoryManager(MockStore(), "test")
+        manager.load()
+
+        errors: list[Exception] = []
+        barrier = threading.Barrier(10)
+
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                for i in range(100):
+                    manager.update(f"Q{i}", f"A{i}")
+                    if i % 10 == 0:
+                        manager.clear()
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+
+        assert not errors, f"Exceptions during concurrent update/clear: {errors}"
+        # Message count must be even (human + ai per update) or zero
+        count = manager.get_message_count()
+        assert count % 2 == 0, f"Message count {count} is not even"
