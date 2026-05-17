@@ -1,5 +1,6 @@
 """Unit tests for ReasoningMemoryManager."""
 
+import threading
 from datetime import datetime
 
 from src.memory.factory import MemoryFactory
@@ -566,3 +567,112 @@ class TestReasoningTimestamps:
 
         for msg in m2._messages:
             assert m2._get_msg_ts(msg) is not None
+
+
+class TestReasoningClearDeadlockRegression:
+    """Regression tests for issue #1402: AB/BA deadlock in clear().
+
+    The bug: reasoning.py:clear() acquired _hybrid_lock via super().clear()
+    before acquiring _mode_lock — the reverse of the standard nesting order
+    (_mode_lock -> _hybrid_lock) used by every other method in the memory
+    subsystem. This created a deadlock when clear() ran concurrently with
+    prepare_context() on the same manager instance.
+
+    The fix: clear() now acquires _mode_lock first, then calls super().clear(),
+    matching the standard nesting order.
+    """
+
+    def setup_method(self):
+        _ensure_registration()
+
+    def test_clear_and_prepare_context_no_deadlock(self):
+        """Verify clear() + prepare_context() on same instance don't deadlock.
+
+        This is the AB/BA scenario from issue #1402:
+        - Thread A: prepare_context() acquires _mode_lock -> _hybrid_lock
+        - Thread B: clear() used to acquire _hybrid_lock -> _mode_lock (reversed!)
+        Fix: clear() now acquires _mode_lock first, matching the standard order.
+        """
+        manager = ReasoningMemoryManager(MockStore(), "test_deadlock_regression")
+        manager.load()
+        manager.update("task", "result")
+
+        barrier = threading.Barrier(2, timeout=5)
+        errors = []
+
+        def thread_clear():
+            try:
+                barrier.wait()  # sync with other thread
+                manager.clear()
+            except Exception as exc:
+                errors.append(("clear", exc))
+
+        def thread_prepare():
+            try:
+                barrier.wait()  # sync with other thread
+                manager.prepare_context("next")
+            except Exception as exc:
+                errors.append(("prepare_context", exc))
+
+        t1 = threading.Thread(target=thread_clear)
+        t2 = threading.Thread(target=thread_prepare)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        assert not errors, f"Thread(s) raised errors or deadlocked: {errors}"
+        assert not t1.is_alive(), "clear() thread is still alive — likely deadlock"
+        assert not t2.is_alive(), "prepare_context() thread is still alive — likely deadlock"
+
+    def test_clear_blocks_on_mode_lock_then_completes(self):
+        """Verify clear() waits for _mode_lock and completes without deadlock.
+
+        This is a behavioral marker for the correct lock ordering fix.
+        clear() acquires _mode_lock first (may block if another thread holds it),
+        then calls super().clear() which acquires _hybrid_lock. The reversed order
+        (as in the pre-fix bug) would cause deadlock when another thread holds
+        _mode_lock and clear() tries to acquire _hybrid_lock first.
+        """
+        manager = ReasoningMemoryManager(MockStore(), "test_lock_order")
+        manager.load()
+        manager.update("task", "result")
+
+        lock_held = threading.Event()
+        lock_released = threading.Event()
+
+        def holder_thread():
+            with manager._mode_lock:
+                lock_held.set()
+                lock_released.wait()  # hold until main thread confirms clear() is waiting
+
+        t = threading.Thread(target=holder_thread)
+        t.start()
+        lock_held.wait()  # wait until holder has _mode_lock
+
+        # Start clear() in a thread — it will block waiting for _mode_lock
+        clear_done = threading.Event()
+        clear_exc = []
+
+        def clear_thread():
+            try:
+                manager.clear()
+                clear_done.set()
+            except Exception as exc:
+                clear_exc.append(exc)
+
+        ct = threading.Thread(target=clear_thread)
+        ct.start()
+
+        # Give clear() time to reach the lock
+        import time
+
+        time.sleep(0.2)
+        assert clear_done.is_set() is False, "clear() returned immediately — lock not held"
+
+        # Release the lock so clear() can proceed
+        lock_released.set()
+
+        ct.join(timeout=5)
+        assert not clear_exc, f"clear() raised: {clear_exc}"
+        assert clear_done.is_set(), "clear() did not complete after lock release — deadlock"

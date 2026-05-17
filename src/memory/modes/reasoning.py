@@ -638,9 +638,14 @@ class ReasoningMemoryManager(BaseMemoryManager):
         )
 
     def clear(self) -> None:
-        """Clear all reasoning memory."""
-        super().clear()
+        """Clear all reasoning memory.
+
+        Acquires _mode_lock before calling super().clear() (which acquires
+        _hybrid_lock), consistent with the standard lock nesting order used
+        throughout the memory subsystem (_mode_lock -> _hybrid_lock).
+        """
         with self._mode_lock:
+            super().clear()
             self._messages = []
             self._current_problem = None
             self._active_hypothesis = None
