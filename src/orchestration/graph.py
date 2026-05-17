@@ -2399,6 +2399,11 @@ def build_agent_graph(
                             name=call["name"],
                         )
                 # Should not reach here, but fall through to execute if it does
+                _log = get_logger()
+                _log.warning(
+                    "TOCTOU wait timed out for %s — falling through to execute",
+                    call_key,
+                )
         # ───────────────────────────────────────────────────────────────────
 
         tool_name = call["name"]
@@ -2510,6 +2515,9 @@ def build_agent_graph(
                         content += _nudge
                     content = _cap_history_tool_content(content)
                     if call_key is not None:
+                        # Inlined from _store_call_result() so the history write
+                        # and Event signalling happen atomically under _history_lock.
+                        # Splitting them re-introduces the TOCTOU race (BUG-1293).
                         with _history_lock:
                             _per_run_state[0].tool_call_history[call_key] = content[:500]
                             _per_run_state[0].tool_call_history.move_to_end(call_key)
@@ -2528,6 +2536,9 @@ def build_agent_graph(
                 text = str(result) if result is not None else ""
                 text = _cap_history_tool_content(text)
                 if call_key is not None:
+                    # Inlined from _store_call_result() so the history write
+                    # and Event signalling happen atomically under _history_lock.
+                    # Splitting them re-introduces the TOCTOU race (BUG-1293).
                     with _history_lock:
                         _per_run_state[0].tool_call_history[call_key] = text[:500]
                         _per_run_state[0].tool_call_history.move_to_end(call_key)
@@ -2737,6 +2748,9 @@ def build_agent_graph(
                     _current.update(_new)
             else:
                 setattr(_per_run_state[0], _f.name, _new)
+
+        with _history_lock:
+            _pending_events.clear()
 
         with _checkpoint_store_lock:
             _checkpoint_store.clear()
