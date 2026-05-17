@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 
+# Version metadata for the Cogtrix project.
 __version__ = "0.2.7"  # x-release-please-version
 __copyright__ = "© 2025–2026 Northland Positronics (FZE)"
 
@@ -42,4 +43,3 @@ def get_version_string() -> str:
     if commit:
         return f"{__version__}+{commit}"
     return __version__
-
