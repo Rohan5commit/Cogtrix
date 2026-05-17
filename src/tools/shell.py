@@ -10,6 +10,7 @@ import shlex
 import signal
 import subprocess  # nosec B404
 import sys
+import threading
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -70,6 +71,75 @@ def _validate_working_directory(path: str) -> tuple[bool, str, Path | None]:
         ),
         None,
     )
+
+
+def _communicate_with_cap(
+    proc: subprocess.Popen,
+    timeout: int,
+    max_chars: int,
+) -> tuple[str, str]:
+    """Read stdout/stderr with a hard character cap to avoid memory exhaustion.
+
+    Uses background threads to drain both pipes concurrently so the subprocess
+    never deadlocks because one buffer is full.  Once *max_chars* have been
+    accumulated the process group is killed and the remaining data is discarded.
+    If the subprocess does not finish within *timeout* seconds,
+    ``subprocess.TimeoutExpired`` is raised (mirroring ``Popen.communicate``).
+    """
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    total = 0
+    cap_hit = False
+    lock = threading.Lock()
+
+    def _drain(pipe: subprocess.PIPE, chunks: list[str]) -> None:  # type: ignore[type-arg]
+        nonlocal total, cap_hit
+        while True:
+            chunk = pipe.read(4096)
+            if not chunk:
+                break
+            with lock:
+                if not cap_hit:
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > max_chars:
+                        cap_hit = True
+                        # Stop the producer — kill the whole process group.
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                # After the cap is hit we keep reading (but discard) so the
+                # pipe does not deadlock.
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks))
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks))
+    t_out.start()
+    t_err.start()
+
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Replicate communicate() behaviour — kill and re-raise.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError as exc:
+            if exc.errno != errno.ESRCH:
+                print(
+                    f"Warning: os.killpg failed for process group {proc.pid}: {exc}",
+                    file=sys.stderr,
+                )
+            proc.kill()
+        proc.wait()
+        raise
+
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+
+    return "".join(stdout_chunks), "".join(stderr_chunks)
 
 
 class ShellCommandInput(BaseModel):
@@ -173,8 +243,11 @@ def execute_shell_command(
                 start_new_session=True,
             )
 
+        _SAFETY_CAP = 50_000
+        _HARD_CAP = _SAFETY_CAP * 4  # 200 k chars — enough for truncation logic
+
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
+            stdout, stderr = _communicate_with_cap(proc, timeout, _HARD_CAP)
         except subprocess.TimeoutExpired:
             # Kill the entire process group so grandchild processes are cleaned up
             try:
@@ -206,7 +279,6 @@ def execute_shell_command(
         if proc.returncode != 0:
             output += f"\n[exit code: {proc.returncode}]"
 
-        _SAFETY_CAP = 50_000
         if len(output) > _SAFETY_CAP:
             half = _SAFETY_CAP // 2
             output = (

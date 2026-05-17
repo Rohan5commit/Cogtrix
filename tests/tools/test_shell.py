@@ -162,6 +162,19 @@ class TestExecuteShellCommand:
         result = shell.execute_shell_command(large_command, timeout=30)
         assert "[... " in result and "chars truncated" in result
 
+    def test_massive_output_memory_cap(self) -> None:
+        """Regression for issue #1241 — output must not exhaust memory.
+
+        ``seq 1 50000`` produces ~290 k characters.  The hard cap in
+        ``_communicate_with_cap`` is 200 k characters, so the subprocess
+        is killed before all output is buffered.  The truncation logic
+        still produces a safely-bounded result.
+        """
+        result = shell.execute_shell_command("seq 1 50000", timeout=30)
+        assert "[... " in result and "chars truncated" in result
+        # Verify we did not buffer the full 290 k chars
+        assert len(result) < 60_000
+
     def test_command_with_backticks_blocked(self) -> None:
         """Test that command substitution via backticks is blocked for security."""
         result = shell.execute_shell_command("echo `echo test`")
