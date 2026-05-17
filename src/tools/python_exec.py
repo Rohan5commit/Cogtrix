@@ -496,14 +496,13 @@ def configure_datascience_modules(enabled: bool) -> None:
     # Add only if enabled AND importable (retry import to handle modules installed after init)
     if enabled:
         for _mod_name in OPTIONAL_MODULES:
-            if _mod_name not in SAFE_MODULES:
-                try:
-                    __import__(_mod_name)
-                    SAFE_MODULES.add(_mod_name)
-                    _AVAILABLE_OPTIONAL[_mod_name] = True
-                except ImportError:
-                    _AVAILABLE_OPTIONAL[_mod_name] = False
-                    pass
+            try:
+                __import__(_mod_name)
+                SAFE_MODULES.add(_mod_name)
+                _AVAILABLE_OPTIONAL[_mod_name] = True
+            except ImportError:
+                _AVAILABLE_OPTIONAL[_mod_name] = False
+                pass
 
     # Refresh TOOL_CONFIG description so the LLM sees the current module state
     TOOL_CONFIG["description"] = _build_description()
