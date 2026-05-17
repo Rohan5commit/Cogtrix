@@ -628,7 +628,12 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
     def _extract_files(self, text: str) -> None:
         """Extract file paths mentioned in text.
 
-        CALLER MUST HOLD _mode_lock.
+        CALLER MUST HOLD _mode_lock.  This method does NOT acquire the lock
+        internally — it relies on the caller's _mode_lock context to avoid
+        deadlock (plain threading.Lock() is used, not RLock).  The primary
+        caller is update(), which holds _mode_lock for the duration of the
+        extract calls.  Compare with add_error()/_add_error_locked() which
+        follows the same caller-holds-lock pattern.
         """
         max_files = self._mode_config["max_files"]
 
@@ -654,7 +659,12 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
     def _extract_errors(self, text: str) -> None:
         """Extract error messages from text.
 
-        CALLER MUST HOLD _mode_lock.
+        CALLER MUST HOLD _mode_lock.  This method does NOT acquire the lock
+        internally — it relies on the caller's _mode_lock context to avoid
+        deadlock (plain threading.Lock() is used, not RLock).  The primary
+        caller is update(), which holds _mode_lock for the duration of the
+        extract calls.  Compare with add_error()/_add_error_locked() which
+        follows the same caller-holds-lock pattern.
         """
         for pattern in self.ERROR_PATTERNS:
             matches = re.findall(pattern, text, re.MULTILINE)
