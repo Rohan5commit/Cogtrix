@@ -140,6 +140,11 @@ class BaseMemoryManager(ABC):
         self._loaded = False
         # Set by prepare_context(); consumed by update() for the human message
         self._pending_user_ts: str | None = None
+        # Snapshot of the most recent _pending_user_ts value, set alongside
+        # _pending_user_ts in prepare_context() and never cleared. Used by
+        # concurrent regression tests to verify timestamps were captured
+        # before update() clears _pending_user_ts (issue #1344).
+        self._captured_user_ts: str | None = None
 
         # ── Hybrid memory state ──────────────────────────────────────
         self._llm: Any = None  # set via set_llm()

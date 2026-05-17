@@ -154,22 +154,14 @@ class ConversationMemoryManager(BaseMemoryManager):
             pass
 
     def prepare_context(self, user_input: str) -> MemoryContext:
-        """
-        Prepare conversation context for LLM.
-
-        When the tier cache is warm, assembles context from pre-compressed
-        tiers (T3 summary → T2 → T1 → T0 verbatim) for accurate token
-        estimates.  Falls back to the plain sliding window when the cache
-        is cold.
-
-        Args:
-            user_input: Current user input (for future relevance filtering)
-
-        Returns:
-            MemoryContext with messages and metadata
-        """
-        # Record the moment the user sent this message
-        self._pending_user_ts = self._now_ts()
+        """Prepare conversation-optimized context for LLM."""
+        # Record the moment the user sent this message.
+        # Protected by _hybrid_lock so concurrent prepare_context() calls
+        # do not silently overwrite each other's timestamps before update()
+        # can consume them (issue #1344).
+        with self._hybrid_lock:
+            self._captured_user_ts = self._now_ts()
+            self._pending_user_ts = self._captured_user_ts
 
         # ── Mode-specific prefix (entities + hybrid recall) ──────────────
         # Computed regardless of the message-selection path so both the
@@ -272,27 +264,19 @@ class ConversationMemoryManager(BaseMemoryManager):
         ai_response: str,
         agent_messages: list[Any] | None = None,
     ) -> None:
-        """
-        Add new turn to conversation memory.
-
-        If *agent_messages* is provided the full tool-call chain is
-        stored (enabling the Ralph Loop — the agent can see its
-        previous tool usage on restart).  Otherwise a simple
-        Human / AI pair is stored.
-
-        Args:
-            user_input: User's input
-            ai_response: AI's response
-            agent_messages: Optional full chain from the agent run
-        """
+        """Update memory with conversation context."""
+        # Capture timestamp under _hybrid_lock (matches lock used in
+        # prepare_context to write it — issue #1344).
+        with self._hybrid_lock:
+            ts_to_apply = self._pending_user_ts
+            self._pending_user_ts = None
         with self._mode_lock:
             # --- Build the human message (always needed) ----------------
             if HumanMessage is not None:
                 human_msg: Any = HumanMessage(content=user_input)
             else:
                 human_msg = {"type": "human", "content": user_input}
-            self._set_msg_ts(human_msg, self._pending_user_ts)
-            self._pending_user_ts = None
+            self._set_msg_ts(human_msg, ts_to_apply)
 
             self._messages.append(human_msg)
 
