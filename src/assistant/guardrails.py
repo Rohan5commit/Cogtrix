@@ -882,32 +882,47 @@ class GuardrailPipeline:
         if judge_cfg.get("enabled", False) and llm is not None:
             self._llm_judge = LLMJudge(llm)
 
-    def check_input(self, text: str, chat_id: str) -> GuardrailResult:
+    def check_input(
+        self, text: str, chat_id: str, *, skip_trusted_checks: bool = False
+    ) -> GuardrailResult:
+        """Run input guardrail pipeline.
+
+        Args:
+            text: The message text to check.
+            chat_id: The chat session identifier.
+            skip_trusted_checks: If True, skip rate-limiting and blacklist checks
+                (suitable for trusted-operator flows). Injection detection and
+                encoding checks still run.
+        """
         if not self._enabled:
             return GuardrailResult(is_safe=True)
 
-        result = self._violation_tracker.is_blacklisted(chat_id)
-        if not result.is_safe:
-            return result
+        if not skip_trusted_checks:
+            result = self._violation_tracker.is_blacklisted(chat_id)
+            if not result.is_safe:
+                return result
 
-        result = self._rate_limiter.check_and_record(chat_id)
-        if not result.is_safe:
-            return result
+            result = self._rate_limiter.check_and_record(chat_id)
+            if not result.is_safe:
+                return result
 
         result = self._input_guard.check(text)
         if not result.is_safe:
-            self._violation_tracker.record_violation(chat_id)
+            if not skip_trusted_checks:
+                self._violation_tracker.record_violation(chat_id)
             return result
 
         result = self._encoding_guard.check(text)
         if not result.is_safe:
-            self._violation_tracker.record_violation(chat_id)
+            if not skip_trusted_checks:
+                self._violation_tracker.record_violation(chat_id)
             return result
 
         if self._llm_judge is not None:
             result = self._llm_judge.classify(text)
             if not result.is_safe:
-                self._violation_tracker.record_violation(chat_id)
+                if not skip_trusted_checks:
+                    self._violation_tracker.record_violation(chat_id)
                 return result
 
         return GuardrailResult(is_safe=True)
