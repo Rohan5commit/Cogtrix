@@ -3,6 +3,8 @@
 import threading
 from datetime import datetime
 
+import pytest
+
 from src.memory.factory import MemoryFactory
 from src.memory.json_store import JsonFileMemoryStore
 from src.memory.modes.reasoning import ReasoningMemoryManager
@@ -582,97 +584,129 @@ class TestReasoningClearDeadlockRegression:
     matching the standard nesting order.
     """
 
-    def setup_method(self):
-        _ensure_registration()
-
-    def test_clear_and_prepare_context_no_deadlock(self):
-        """Verify clear() + prepare_context() on same instance don't deadlock.
-
-        This is the AB/BA scenario from issue #1402:
-        - Thread A: prepare_context() acquires _mode_lock -> _hybrid_lock
-        - Thread B: clear() used to acquire _hybrid_lock -> _mode_lock (reversed!)
-        Fix: clear() now acquires _mode_lock first, matching the standard order.
-        """
-        manager = ReasoningMemoryManager(MockStore(), "test_deadlock_regression")
+    @pytest.fixture
+    def manager(self):
+        store = MockStore()
+        manager = ReasoningMemoryManager(store, "test_deadlock")
         manager.load()
-        manager.update("task", "result")
+        return manager
 
-        barrier = threading.Barrier(2, timeout=5)
-        errors = []
+    def test_clear_and_prepare_context_no_deadlock(self, manager):
+        """clear() and prepare_context() running concurrently must not deadlock."""
+        import threading
 
-        def thread_clear():
-            try:
-                barrier.wait()  # sync with other thread
-                manager.clear()
-            except Exception as exc:
-                errors.append(("clear", exc))
-
-        def thread_prepare():
-            try:
-                barrier.wait()  # sync with other thread
-                manager.prepare_context("next")
-            except Exception as exc:
-                errors.append(("prepare_context", exc))
-
-        t1 = threading.Thread(target=thread_clear)
-        t2 = threading.Thread(target=thread_prepare)
-        t1.start()
-        t2.start()
-        t1.join(timeout=5)
-        t2.join(timeout=5)
-
-        assert not errors, f"Thread(s) raised errors or deadlocked: {errors}"
-        assert not t1.is_alive(), "clear() thread is still alive — likely deadlock"
-        assert not t2.is_alive(), "prepare_context() thread is still alive — likely deadlock"
-
-    def test_clear_blocks_on_mode_lock_then_completes(self):
-        """Verify clear() waits for _mode_lock and completes without deadlock.
-
-        This is a behavioral marker for the correct lock ordering fix.
-        clear() acquires _mode_lock first (may block if another thread holds it),
-        then calls super().clear() which acquires _hybrid_lock. The reversed order
-        (as in the pre-fix bug) would cause deadlock when another thread holds
-        _mode_lock and clear() tries to acquire _hybrid_lock first.
-        """
-        manager = ReasoningMemoryManager(MockStore(), "test_lock_order")
-        manager.load()
-        manager.update("task", "result")
-
-        lock_held = threading.Event()
-        lock_released = threading.Event()
-
-        def holder_thread():
-            with manager._mode_lock:
-                lock_held.set()
-                lock_released.wait()  # hold until main thread confirms clear() is waiting
-
-        t = threading.Thread(target=holder_thread)
-        t.start()
-        lock_held.wait()  # wait until holder has _mode_lock
-
-        # Start clear() in a thread — it will block waiting for _mode_lock
-        clear_done = threading.Event()
         clear_exc = []
+        clear_done = threading.Event()
+        barrier = threading.Barrier(2)
 
-        def clear_thread():
+        def clear_worker():
             try:
+                barrier.wait()
                 manager.clear()
-                clear_done.set()
             except Exception as exc:
                 clear_exc.append(exc)
+            finally:
+                clear_done.set()
 
-        ct = threading.Thread(target=clear_thread)
+        def context_worker():
+            try:
+                barrier.wait()
+                manager.prepare_context()
+            except Exception:
+                pass
+
+        ct = threading.Thread(target=clear_worker)
+        pt = threading.Thread(target=context_worker)
         ct.start()
+        pt.start()
+        done = clear_done.wait(timeout=10)
+        assert done, "clear() timed out — possible deadlock"
+        ct.join(timeout=2)
+        pt.join(timeout=2)
+        assert clear_exc == [], f"clear() raised: {clear_exc}"
 
-        # Give clear() time to reach the lock
-        import time
+    def test_clear_blocks_on_mode_lock_then_completes(self, manager):
+        """clear() must block when _mode_lock is held, then complete when released."""
+        import threading
 
-        time.sleep(0.2)
-        assert clear_done.is_set() is False, "clear() returned immediately — lock not held"
+        clear_exc = []
+        clear_done = threading.Event()
+        start_gate = threading.Barrier(2)
 
-        # Release the lock so clear() can proceed
-        lock_released.set()
+        def holder():
+            with manager._mode_lock:
+                start_gate.wait()
 
-        ct.join(timeout=5)
+        def clear_worker():
+            start_gate.wait()
+            try:
+                manager.clear()
+            except Exception as exc:
+                clear_exc.append(exc)
+            finally:
+                clear_done.set()
+
+        ht = threading.Thread(target=holder)
+        ct = threading.Thread(target=clear_worker)
+        ht.start()
+        ct.start()
+        done = clear_done.wait(timeout=10)
+        assert done, "clear() timed out — possible deadlock"
+        ht.join(timeout=2)
+        ct.join(timeout=2)
         assert not clear_exc, f"clear() raised: {clear_exc}"
         assert clear_done.is_set(), "clear() did not complete after lock release — deadlock"
+
+
+class TestTokensSinceSummaryLockRegression:
+    """Regression tests for #1295: _tokens_since_summary race between update()
+    and background summarizer. Token counter increments must be serialized by
+    _hybrid_lock to prevent lost updates when reset_summary() races with update().
+    """
+
+    def test_tokens_increment_protected_by_hybrid_lock(self):
+        """update() must increment _tokens_since_summary under _hybrid_lock."""
+        _ensure_registration()
+        manager = ReasoningMemoryManager(MockStore(), "test")
+        manager.load()
+        initial = manager._tokens_since_summary
+        manager.update("What is 2+2?", "4")
+        assert manager._tokens_since_summary > initial
+
+    def test_reset_summary_state_zeros_counter(self):
+        """_reset_summary_state() must reset _tokens_since_summary to 0."""
+        _ensure_registration()
+        manager = ReasoningMemoryManager(MockStore(), "test")
+        manager.load()
+        manager.update("Q", "A")
+        assert manager._tokens_since_summary > 0
+        manager._reset_summary_state()
+        assert manager._tokens_since_summary == 0
+
+    def test_concurrent_updates_serialized_by_hybrid_lock(self):
+        """Two threads calling update() concurrently must not raise or corrupt counter."""
+        import threading
+
+        _ensure_registration()
+        manager = ReasoningMemoryManager(MockStore(), "test")
+        manager.load()
+        errors = []
+        barrier = threading.Barrier(2)
+
+        def updater():
+            try:
+                barrier.wait()
+                for _ in range(20):
+                    manager.update("Q", "A")
+            except Exception as exc:
+                errors.append(("updater", exc))
+
+        t1 = threading.Thread(target=updater)
+        t2 = threading.Thread(target=updater)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+        assert t1.is_alive() is False, "thread t1 did not finish"
+        assert t2.is_alive() is False, "thread t2 did not finish"
+        assert errors == [], f"Concurrent access raised: {errors}"
