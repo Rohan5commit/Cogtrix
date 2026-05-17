@@ -460,6 +460,23 @@ def get_available_modules() -> dict[str, bool]:
     return _AVAILABLE_OPTIONAL.copy()
 
 
+def _build_description() -> str:
+    """Build tool description reflecting current _AVAILABLE_OPTIONAL state."""
+    _optional_available = [m for m, avail in _AVAILABLE_OPTIONAL.items() if avail]
+    _optional_str = f" Optional: {', '.join(_optional_available)}." if _optional_available else ""
+    return (
+        "Execute Python code in a restricted environment. "
+        "Variables persist between calls - build up computations step by step. "
+        "Commands: %vars (list variables), %clear (reset), %history (show history), "
+        "%modules (list available). "
+        "Last expression value is automatically returned. "
+        "Core modules: math, random, json, datetime, re, collections, itertools, "
+        "functools, statistics, csv, dataclasses, enum, uuid, time."
+        f"{_optional_str} "
+        "No file/network access."
+    )
+
+
 def configure_datascience_modules(enabled: bool) -> None:
     """Configure data science modules (numpy, pandas, scipy) for python_exec.
 
@@ -487,6 +504,9 @@ def configure_datascience_modules(enabled: bool) -> None:
                 except ImportError:
                     _AVAILABLE_OPTIONAL[_mod_name] = False
                     pass
+
+    # Refresh TOOL_CONFIG description so the LLM sees the current module state
+    TOOL_CONFIG["description"] = _build_description()
 
 
 def _check_ast_security(tree: ast.AST) -> tuple[bool, str]:
@@ -1441,24 +1461,10 @@ def execute_python(
                 process.kill()
 
 
-# Build dynamic description based on available modules
-_optional_available = [m for m, avail in _AVAILABLE_OPTIONAL.items() if avail]
-_optional_str = f" Optional: {', '.join(_optional_available)}." if _optional_available else ""
-
 # Tool metadata for registry
 TOOL_CONFIG = {
     "name": "execute_python",
-    "description": (
-        "Execute Python code in a restricted environment. "
-        "Variables persist between calls - build up computations step by step. "
-        "Commands: %vars (list variables), %clear (reset), %history (show history), "
-        "%modules (list available). "
-        "Last expression value is automatically returned. "
-        "Core modules: math, random, json, datetime, re, collections, itertools, "
-        "functools, statistics, csv, dataclasses, enum, uuid, time."
-        f"{_optional_str} "
-        "No file/network access."
-    ),
+    "description": _build_description(),
     "input_schema": PythonExecInput,
     "requires_confirmation": True,
 }
