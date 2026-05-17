@@ -132,7 +132,7 @@ def generate_summary(
                 return existing_summary
         finally:
             pool.shutdown(wait=False)
-        raw = getattr(response, "content", str(response))
+        raw = getattr(response, "content", str(response)) or ""
         if isinstance(raw, list):
             raw = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in raw)
         summary = str(raw).strip()
