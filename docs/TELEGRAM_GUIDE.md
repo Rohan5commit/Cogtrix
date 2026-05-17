@@ -345,8 +345,9 @@ You: Send the analysis to bob on Telegram
 
 ## Using Docker Compose
 
-> **Note:** A production-ready `docker-compose.yml` is not yet included in the
-> repository. The section below describes the intended setup for when it ships.
+A production-ready `docker-compose.yml` is included in the repository at
+[`docker/docker-compose.yml`](docker/docker-compose.yml). It includes Cogtrix
+with Telegram support pre-configured.
 
 To enable Telegram in a Docker deployment, set the `COGTRIX_TELEGRAM_TOKEN`
 environment variable on the Cogtrix container:

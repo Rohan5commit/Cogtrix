@@ -122,24 +122,20 @@ You: Send alice "Hello from Cogtrix!"
 
 ## Using Docker Compose
 
-> **Note:** A production-ready `docker-compose.yml` is not yet included in the
-> repository. The section below describes the intended setup for when it ships.
+A production-ready `docker-compose.yml` is included in the repository at
+[`docker/docker-compose.yml`](docker/docker-compose.yml). It includes Waha and
+Cogtrix with the necessary configuration for WhatsApp integration.
 
-For a production-like deployment, use Docker Compose to run both Cogtrix and
-Waha together. You will need a `docker-compose.yml` that defines:
+To use it, copy the file to your project root or reference it directly:
 
+The compose file configures:
 - **Waha** (`devlikeapro/waha`) on port 3000 (dashboard for QR code scanning)
 - **Cogtrix** with `COGTRIX_WHATSAPP_URL=http://waha:3000`
 - Volumes for session history and Waha session data
 
-```bash
-docker compose up -d
-docker compose exec cogtrix python cogtrix.py
-```
-
 ### First-time setup with Docker Compose
 
-1. `docker compose up -d` -- start both containers
+1. `docker compose up -d` -- start both containers (from the `docker/` directory)
 2. Open `http://localhost:3000` -- scan QR code with your phone
 3. `docker compose exec cogtrix python cogtrix.py` -- start chatting
 4. `You: Check my WhatsApp messages` -- verify it works
