@@ -15,7 +15,7 @@ import time
 import types
 import typing
 from collections import Counter, OrderedDict
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -2633,56 +2633,45 @@ def build_agent_graph(
         """Reset all per-run mutable state so the compiled graph can be reused.
 
         Called by ``run_agent()`` when the graph fingerprint matches the
-        cached graph.  Resets per-run counters, clears duplicate-call history,
-        and refreshes mutable references that change between agent turns.
+        cached graph.  A fresh ``PerRunState`` instance is built and its
+        values are copied in-place into the existing instance so that
+        closures holding direct references to mutable fields still see
+        the reset values.  Any new field added to ``PerRunState`` is
+        automatically handled — no manual reset line required.
         """
-        _per_run_state[0].phantom_count[0] = 0
-        _per_run_state[0].fabrication_count[0] = 0
-        _per_run_state[0].action_intent_count[0] = 0
-        _per_run_state[0].expansion_count[0] = 0
-        _per_run_state[0].auto_expansion_count[0] = 0
-        _per_run_state[0].call_count[0] = 0
-        _per_run_state[0].last_input_tokens[0] = 0
-        _per_run_state[0].request_tools_noop_count[0] = 0
-        _per_run_state[0].consecutive_errors[0] = 0
-        _per_run_state[0].force_thinking_break[0] = False
-        _per_run_state[0].consecutive_identical_error_count[0] = 0
-        _per_run_state[0].last_identical_error_signature[0] = None
-        _per_run_state[0].last_reflection_at[0] = 0
-        _per_run_state[0].last_tool_health_check_at[0] = 0
-        _per_run_state[0].rounds_since_checkpoint[0] = 0
-        _per_run_state[0].last_checkpoint_count[0] = 0
-        _per_run_state[0].calls_since_last_checkpoint[0] = 0
-        _per_run_state[0].stuck_threshold_calibrated[0] = False
-        _per_run_state[0].stuck_no_checkpoint_threshold[0] = 15
-        with _same_file_writes_lock:
-            _per_run_state[0].same_file_writes.clear()
+        _fresh_tool_lookup = {
+            getattr(t, "name", ""): t for t in active_tools_list if getattr(t, "name", "")
+        }
+        fresh = PerRunState(
+            tool_lookup=_fresh_tool_lookup,
+            active_names=set(_fresh_tool_lookup.keys()),
+            tool_catalog=build_tool_catalog(new_available_tools),
+            available_tools_ref=[new_available_tools],
+            bound_cache=(new_bound_cache if new_bound_cache is not None else OrderedDict()),
+            compression_cache=(new_compression_cache if new_compression_cache is not None else {}),
+            tool_version=[_per_run_state[0].tool_version[0] + 1],
+            last_tool_version=[-1],
+        )
+
+        # Copy fresh values into the existing PerRunState instance in-place.
+        # This preserves object identity so closures that captured direct
+        # references to mutable fields (e.g. call_count, bound_cache) still
+        # see the reset values.
+        for _f in fields(PerRunState):
+            _current = getattr(_per_run_state[0], _f.name)
+            _new = getattr(fresh, _f.name)
+            if isinstance(_current, list):
+                _current[:] = _new
+            elif isinstance(_current, (dict, OrderedDict, set)):
+                _current.clear()
+                if _new:
+                    _current.update(_new)
+            else:
+                setattr(_per_run_state[0], _f.name, _new)
+
         with _checkpoint_store_lock:
             _checkpoint_store.clear()
-        with _tool_budget_lock:
-            _per_run_state[0].tool_call_counts.clear()
-        with _history_lock:
-            _per_run_state[0].tool_call_history.clear()
-        _per_run_state[0].available_tools_ref[0] = new_available_tools
-        _per_run_state[0].tool_catalog.clear()
-        _per_run_state[0].tool_catalog.update(build_tool_catalog(new_available_tools))
-        with _bound_cache_lock:
-            _per_run_state[0].bound_cache.clear()
-            _per_run_state[0].bound_cache.update(new_bound_cache)
-        _per_run_state[0].compression_cache.clear()
-        _per_run_state[0].compression_cache.update(new_compression_cache)
-        # Refresh _per_run_state[0].tool_lookup and _per_run_state[0].active_names from the current active_tools_list
-        # so any tools loaded/released in the previous run are reflected correctly.
-        _per_run_state[0].tool_lookup.clear()
-        _per_run_state[0].tool_lookup.update(
-            {getattr(t, "name", ""): t for t in active_tools_list if getattr(t, "name", "")}
-        )
-        _per_run_state[0].active_names.clear()
-        _per_run_state[0].active_names.update(_per_run_state[0].tool_lookup.keys())
-        # Reset tool-version tracking so bind_tools() fingerprint is recomputed.
-        _per_run_state[0].tool_version[0] += 1
-        _per_run_state[0].last_tool_version[0] = -1
-        # Swap extend_run state so the new run's tool closure uses the fresh instance.
+
         if extend_run_state is not None:
             extend_run_state_ref[0] = extend_run_state
 
@@ -2727,4 +2716,5 @@ def build_agent_graph(
     graph.add_edge("handle_incompleteness", "call_model")
     compiled = graph.compile()
     compiled._reset_for_new_run = _reset_for_new_run  # type: ignore[attr-defined]
+    compiled._per_run_state = _per_run_state  # type: ignore[attr-defined]
     return compiled
