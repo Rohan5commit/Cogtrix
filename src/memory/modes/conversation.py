@@ -285,45 +285,47 @@ class ConversationMemoryManager(BaseMemoryManager):
             ai_response: AI's response
             agent_messages: Optional full chain from the agent run
         """
-        # --- Build the human message (always needed) ----------------
-        if HumanMessage is not None:
-            human_msg: Any = HumanMessage(content=user_input)
-        else:
-            human_msg = {"type": "human", "content": user_input}
-        self._set_msg_ts(human_msg, self._pending_user_ts)
-        self._pending_user_ts = None
-
-        self._messages.append(human_msg)
-
-        # --- Append the agent's messages ---------------------------
-        if agent_messages is not None:
-            # agent_messages already contains the full chain
-            # (AI tool_calls, ToolMessages, final AI).
-            # Stamp the final AI message with the current time.
-            for m in agent_messages:
-                self._messages.append(m)
-            # Stamp only the *last* AI message (the final answer)
-            last = agent_messages[-1]
-            if hasattr(last, "content") or isinstance(last, dict):
-                self._set_msg_ts(last)
-        else:
-            # Legacy path: just a plain AI text response
-            if AIMessage is not None:
-                ai_msg: Any = AIMessage(content=ai_response)
+        with self._mode_lock:
+            # --- Build the human message (always needed) ----------------
+            if HumanMessage is not None:
+                human_msg: Any = HumanMessage(content=user_input)
             else:
-                ai_msg = {"type": "ai", "content": ai_response}
-            self._set_msg_ts(ai_msg)
-            self._messages.append(ai_msg)
+                human_msg = {"type": "human", "content": user_input}
+            self._set_msg_ts(human_msg, self._pending_user_ts)
+            self._pending_user_ts = None
+
+            self._messages.append(human_msg)
+
+            # --- Append the agent's messages ---------------------------
+            if agent_messages is not None:
+                # agent_messages already contains the full chain
+                # (AI tool_calls, ToolMessages, final AI).
+                # Stamp the final AI message with the current time.
+                for m in agent_messages:
+                    self._messages.append(m)
+                # Stamp only the *last* AI message (the final answer)
+                last = agent_messages[-1]
+                if hasattr(last, "content") or isinstance(last, dict):
+                    self._set_msg_ts(last)
+            else:
+                # Legacy path: just a plain AI text response
+                if AIMessage is not None:
+                    ai_msg: Any = AIMessage(content=ai_response)
+                else:
+                    ai_msg = {"type": "ai", "content": ai_response}
+                self._set_msg_ts(ai_msg)
+                self._messages.append(ai_msg)
 
         # Layer-1a: accumulate tokens since last summary update
         from src.memory.manager import _msg_tokens
 
-        self._tokens_since_summary += _msg_tokens(human_msg)
-        if agent_messages is not None:
-            self._tokens_since_summary += _msg_tokens(agent_messages[-1])
-        else:
-            self._tokens_since_summary += _msg_tokens(ai_msg)
-        self._check_summary_token_ttl()
+        with self._hybrid_lock:
+            self._tokens_since_summary += _msg_tokens(human_msg)
+            if agent_messages is not None:
+                self._tokens_since_summary += _msg_tokens(agent_messages[-1])
+            else:
+                self._tokens_since_summary += _msg_tokens(ai_msg)
+            self._check_summary_token_ttl_locked()
 
         # Incrementally summarize messages outside the sliding window
         window_size = self._mode_config["working_memory_size"]
@@ -373,22 +375,23 @@ class ConversationMemoryManager(BaseMemoryManager):
         everything from that index to the end. Returns the number of
         messages removed (0 if nothing to remove).
         """
-        if not self._messages:
-            return 0
-        # Find the last HumanMessage index
-        last_human_idx = None
-        for i in range(len(self._messages) - 1, -1, -1):
-            msg = self._messages[i]
-            is_human = (HumanMessage is not None and isinstance(msg, HumanMessage)) or (
-                isinstance(msg, dict) and msg.get("type") == "human"
-            )
-            if is_human:
-                last_human_idx = i
-                break
-        if last_human_idx is None:
-            return 0
-        removed = len(self._messages) - last_human_idx
-        self._messages = self._messages[:last_human_idx]
+        with self._mode_lock:
+            if not self._messages:
+                return 0
+            # Find the last HumanMessage index
+            last_human_idx = None
+            for i in range(len(self._messages) - 1, -1, -1):
+                msg = self._messages[i]
+                is_human = (HumanMessage is not None and isinstance(msg, HumanMessage)) or (
+                    isinstance(msg, dict) and msg.get("type") == "human"
+                )
+                if is_human:
+                    last_human_idx = i
+                    break
+            if last_human_idx is None:
+                return 0
+            removed = len(self._messages) - last_human_idx
+            self._messages = self._messages[:last_human_idx]
         self.save()
         return removed
 
