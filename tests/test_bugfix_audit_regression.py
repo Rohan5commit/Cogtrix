@@ -146,15 +146,18 @@ class TestShellProcessGroupKill:
         with patch("src.tools.shell.subprocess.Popen") as mock_popen:
             mock_proc = MagicMock()
             mock_proc.pid = 12345
-            mock_proc.communicate.side_effect = subprocess.TimeoutExpired("cmd", 1)
+            # _communicate_with_cap calls proc.wait(timeout=...) — mock that.
+            mock_proc.wait.side_effect = subprocess.TimeoutExpired("cmd", 1)
             mock_popen.return_value = mock_proc
 
             with patch("src.tools.shell.os.killpg") as mock_killpg:
                 from src.tools.shell import execute_shell_command
 
                 result = execute_shell_command("sleep 100", timeout=1)
-                mock_killpg.assert_called_once_with(12345, signal.SIGKILL)
-                mock_proc.wait.assert_called_once()
+                # killpg is called twice: once in _communicate_with_cap, once in
+                # execute_shell_command after catching the re-raised TimeoutExpired.
+                assert mock_killpg.call_count == 2
+                mock_killpg.assert_called_with(12345, signal.SIGKILL)
                 assert "timed out" in result
 
     def test_timeout_falls_back_to_kill_on_oserror(self):
@@ -162,14 +165,16 @@ class TestShellProcessGroupKill:
         with patch("src.tools.shell.subprocess.Popen") as mock_popen:
             mock_proc = MagicMock()
             mock_proc.pid = 12345
-            mock_proc.communicate.side_effect = subprocess.TimeoutExpired("cmd", 1)
+            mock_proc.wait.side_effect = subprocess.TimeoutExpired("cmd", 1)
             mock_popen.return_value = mock_proc
 
             with patch("src.tools.shell.os.killpg", side_effect=OSError("no such process")):
                 from src.tools.shell import execute_shell_command
 
                 result = execute_shell_command("sleep 100", timeout=1)
-                mock_proc.kill.assert_called_once()
+                # killpg fails twice (_communicate_with_cap + execute_shell_command),
+                # proc.kill is called as fallback in both places.
+                assert mock_proc.kill.call_count == 2
                 assert "timed out" in result
 
 
@@ -996,9 +1001,9 @@ class TestCompressionPoolTimeout:
 
         assert len(result) == len(messages)
         tool_result = result[len(old_ais)]
-        assert len(tool_result.content) < len(
-            long_content
-        ), "Tool message must be truncated when pool times out"
+        assert len(tool_result.content) < len(long_content), (
+            "Tool message must be truncated when pool times out"
+        )
         warning_records = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert any("pool timed out" in r.getMessage().lower() for r in warning_records)
 
