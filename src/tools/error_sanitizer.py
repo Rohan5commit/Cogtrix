@@ -113,6 +113,11 @@ def sanitize_error(exc: BaseException, fallback: str = "Operation failed") -> st
 
     # ── Runtime / configuration errors ───────────────────────────────────────
     if isinstance(exc, RuntimeError):
+        # Check for API key configuration errors — safe to tell the LLM the
+        # key is missing; we never expose the actual key value.
+        msg = str(exc).lower()
+        if "api key" in msg and ("not configured" in msg or "not found" in msg):
+            return "API key not configured"
         return "Operation failed"
 
     # ── Generic / completely unexpected ─────────────────────────────────────

@@ -310,7 +310,8 @@ class TestErrorSanitization:
         tool.func = MagicMock(side_effect=side_effect)
         reg = self._make_registry()
         ss = SessionState()
-        return create_safe_tool_wrapper(tool, "test_tool", reg, set(), session_state=ss, ui=None)
+        wrapped = create_safe_tool_wrapper(tool, "test_tool", reg, set(), session_state=ss, ui=None)
+        return wrapped.invoke({})
 
     def test_os_error_errno_not_exposed(self):
         """OSError with errno should not expose the errno number or class name."""
