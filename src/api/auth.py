@@ -496,21 +496,29 @@ async def validate_api_key(api_key: str, db: AsyncSession) -> TokenData:
 # ---------------------------------------------------------------------------
 
 
-async def verify_session_owner(session_id: str, current_user: TokenData, db: AsyncSession) -> None:
+async def verify_session_owner(
+    session_id: str,
+    current_user: TokenData,
+    db: AsyncSession,
+    *,
+    admin_bypass: bool = True,
+) -> None:
     """Ensure the current user owns the given session.
 
-    Admins may access any session.  Regular users may only access their own.
+    Admins may access any session when *admin_bypass* is ``True`` (default).
+    Regular users may only access their own.
 
     Args:
         session_id: UUID v4 of the session to check.
         current_user: Decoded JWT claims from the request.
         db: The caller's database session (from ``Depends(get_db)``).
+        admin_bypass: When ``True``, skip the check for admin callers.
 
     Raises:
         HTTPException 404 SESSION_NOT_FOUND — session does not exist.
         HTTPException 403 FORBIDDEN — session belongs to a different user.
     """
-    if current_user.is_admin:
+    if admin_bypass and current_user.is_admin:
         return
 
     from sqlalchemy import select
