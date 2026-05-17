@@ -127,6 +127,22 @@ class TestIsBlockedIp:
     def test_invalid_string_returns_false(self) -> None:
         assert _is_blocked_ip("not-an-ip") is False
 
+    def test_multicast_224_0_0_1(self) -> None:
+        """SSRF multicast block — 224.0.0.1 is a well-known group address."""
+        assert _is_blocked_ip("224.0.0.1") is True
+
+    def test_multicast_239_255_255_250(self) -> None:
+        """SSRF multicast block — 239.255.255.250 is SSDP/UPnP discovery."""
+        assert _is_blocked_ip("239.255.255.250") is True
+
+    def test_multicast_ff02_1(self) -> None:
+        """SSRF multicast block — ff02::1 is IPv6 link-local all-nodes."""
+        assert _is_blocked_ip("ff02::1") is True
+
+    def test_multicast_255_255_255_255_blocked(self) -> None:
+        """255.255.255.255 is limited broadcast, not multicast — still blocked."""
+        assert _is_blocked_ip("255.255.255.255") is True
+
 
 class TestValidateUrlSsrf:
     """Tests for SSRF-related URL validation in _validate_url()."""
@@ -213,6 +229,23 @@ class TestValidateUrlSsrf:
             ok, err, _ip = _validate_url("http://example.com/")
         assert ok is True
         assert err == ""
+
+    def test_multicast_ip_literal_224_blocked(self) -> None:
+        """SSRF multicast — 224.0.0.1 as a URL host must be blocked."""
+        ok, _err, _ip = _validate_url("http://224.0.0.1/")
+        assert ok is False
+
+    def test_multicast_ip_literal_239_blocked(self) -> None:
+        """SSRF multicast — 239.255.255.250 (SSDP) as a URL host must be blocked."""
+        ok, _err, _ip = _validate_url("http://239.255.255.250:1900/")
+        assert ok is False
+
+    def test_dns_resolves_to_multicast_ip_blocked(self) -> None:
+        """Hostname that DNS resolves to a multicast IP must be blocked."""
+        fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("239.255.255.250", 0))]
+        with patch("src.tools.http_request.socket.getaddrinfo", return_value=fake_addrinfo):
+            ok, _err, _ip = _validate_url("http://ssdp-local.corp.example/")
+        assert ok is False
 
 
 class TestDnsPinning:
