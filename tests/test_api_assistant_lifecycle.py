@@ -6,15 +6,12 @@ and shutdown helpers used by the FastAPI lifespan and ``POST /assistant/start``.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.api.assistant_lifecycle import create_and_start_assistant, shutdown_assistant_sync
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
