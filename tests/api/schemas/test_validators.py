@@ -86,11 +86,6 @@ class TestPasswordComplexityMissingSpecial:
         with pytest.raises(ValueError, match="special"):
             validate_password_complexity("Password123")
 
-    def test_password_complexity_missing_special_all_letters(self) -> None:
-        """All letters raises (fails special check - all char classes present but missing special)."""
-        with pytest.raises(ValueError, match="special"):
-            validate_password_complexity("Password123")
-
     def test_password_complexity_missing_special_single_char_class(self) -> None:
         """Single char class raises (fails special check)."""
         with pytest.raises(ValueError, match="special"):
