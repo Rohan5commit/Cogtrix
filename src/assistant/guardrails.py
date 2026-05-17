@@ -868,6 +868,18 @@ class GuardrailPipeline:
     def __init__(self, config: dict[str, Any], llm: Any | None = None) -> None:
         guardrail_cfg = config.get("guardrails", {})
         self._enabled: bool = guardrail_cfg.get("enabled", True)
+        if not self._enabled:
+            log.critical(
+                "GuardrailPipeline: guardrails.enabled is false — "
+                "all input, encoding, tool-call, and output checks are bypassed. "
+                "This is a critical security misconfiguration. "
+                "Set guardrails.enabled to true (or omit it) to enable protection."
+            )
+            raise ValueError(
+                "guardrails.enabled must not be False — all guardrail checks "
+                "would be bypassed, creating a prompt injection and data exfiltration risk. "
+                "Remove the guardrails.enabled=false setting from your config."
+            )
         self._input_guard = InputGuard(guardrail_cfg)
         self._output_guard = OutputGuard(guardrail_cfg)
         self._rate_limiter = ChatRateLimiter(guardrail_cfg)
