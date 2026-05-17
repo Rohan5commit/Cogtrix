@@ -316,6 +316,11 @@ class ConversationMemoryManager(BaseMemoryManager):
                 self._set_msg_ts(ai_msg)
                 self._messages.append(ai_msg)
 
+            # Snapshot messages under lock so downstream scheduling
+            # sees a consistent view even if clear() or another update()
+            # mutates self._messages concurrently.
+            messages_snapshot = list(self._messages)
+
         # Layer-1a: accumulate tokens since last summary update
         from src.memory.manager import _msg_tokens
 
@@ -329,11 +334,11 @@ class ConversationMemoryManager(BaseMemoryManager):
 
         # Incrementally summarize messages outside the sliding window
         window_size = self._mode_config["working_memory_size"]
-        self._schedule_slow_path(self._messages, window_size)
+        self._schedule_slow_path(messages_snapshot, window_size)
 
         # Schedule tier cache roll-forward only when history exceeds the window.
         # No-op for short sessions that still fit in the verbatim sliding window.
-        if len(self._messages) > window_size:
+        if len(messages_snapshot) > window_size:
             try:
                 self.schedule_tier_roll_forward(
                     max_context_tokens=getattr(self, "_max_context_tokens", 0) or 128_000,

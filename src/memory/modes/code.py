@@ -340,13 +340,6 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
             summary = self._summary or ""
             summary_msg_idx = self._summary_msg_idx
 
-        # ── Tiered context assembly ──────────────────────────────────────
-        with self._hybrid_lock:
-            tier_ready = self._tier_cache_ready
-            tier_cache = self._tier_cache
-            summary = self._summary or ""
-            summary_msg_idx = self._summary_msg_idx
-
         if tier_ready and tier_cache is not None:
             from src.memory.tier_cache import assemble_from_tiers
 
@@ -450,6 +443,11 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
             if self._mode_config["track_errors"]:
                 self._extract_errors(user_input)
 
+            # Snapshot messages under lock so downstream scheduling
+            # sees a consistent view even if clear() or another update()
+            # mutates self._messages concurrently.
+            messages_snapshot = list(self._messages)
+
         # Layer-1a: accumulate tokens since last summary update
         from src.memory.manager import _msg_tokens
 
@@ -463,10 +461,10 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
 
         # Incrementally summarize messages outside the sliding window
         window_size = self._mode_config["working_memory_size"]
-        self._schedule_slow_path(self._messages, window_size)
+        self._schedule_slow_path(messages_snapshot, window_size)
 
         # Schedule tier cache roll-forward only when history exceeds the window.
-        if len(self._messages) > window_size:
+        if len(messages_snapshot) > window_size:
             try:
                 self.schedule_tier_roll_forward(
                     max_context_tokens=getattr(self, "_max_context_tokens", 0) or 128_000,
