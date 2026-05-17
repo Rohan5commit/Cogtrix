@@ -44,6 +44,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from src.tools.error_sanitizer import sanitize_search_error as _sanitize_search_error
+
 log = logging.getLogger("cogtrix")
 
 # -- Optional import -----------------------------------------------------------
@@ -55,8 +57,6 @@ try:
 except ImportError:
     GoogleSearch = None  # type: ignore[misc, assignment]
     SERPAPI_AVAILABLE = False
-
-from src.tools.error_sanitizer import sanitize_search_error as _sanitize_search_error
 
 # -- Module-level configuration ------------------------------------------------
 

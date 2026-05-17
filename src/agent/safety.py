@@ -7,28 +7,16 @@ from __future__ import annotations
 
 import difflib
 import enum
-import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from src.logging_config import get_logger
+from src.tools.error_sanitizer import sanitize_error as _sanitize_error
 from src.tools.file_ops import _validate_path
 
-from src.tools.error_sanitizer import sanitize_error as _sanitize_error
-
 log = get_logger()
-
-# Regex to strip absolute paths from exception messages so internal filesystem
-# layout is not exposed to the agent.  Replaces paths like /home/user/file or
-# C:\Users\user\file with <path>.
-_ABS_PATH_RE = re.compile(
-    r"(?:"
-    r"(?:^|(?<=[\s/]))(?:/[a-zA-Z0-9_.@-]+)+"  # POSIX absolute path (/tmp, /etc, /home/user/...)
-    r"|(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*)"  # Windows path
-    r")"
-)
 
 try:
     from src.ui.spinner import _spinner as _activity_spinner

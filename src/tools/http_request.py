@@ -47,23 +47,6 @@ _BLOCKED_HEADERS: frozenset[str] = frozenset(
 )
 
 
-def _sanitize_error(exc: Exception, fallback: str = "Request failed") -> str:
-    """Return a safe, user-comprehensible error message with no library internals."""
-    if isinstance(exc, requests.exceptions.Timeout):
-        return "Request timed out"
-    if isinstance(exc, requests.exceptions.ConnectionError):
-        return "Connection failed"
-    if isinstance(exc, requests.exceptions.HTTPError):
-        status = getattr(exc.response, "status_code", None)
-        if status:
-            return f"HTTP error {status}"
-        return "HTTP error"
-    if isinstance(exc, requests.exceptions.RequestException):
-        return "Request failed"
-    log.debug("Unexpected error in http tool: %s", exc, exc_info=True)
-    return fallback
-
-
 class HttpGetInput(BaseModel):
     """Input schema for HTTP GET requests."""
 

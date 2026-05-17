@@ -287,8 +287,9 @@ class TestErrorSanitization:
     """
 
     def _make_tool(self):
-        from src.tools.weather import get_weather
         from pydantic import BaseModel
+
+        from src.tools.weather import get_weather
 
         tool = MagicMock()
         tool.name = "test_tool"
