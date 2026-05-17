@@ -102,10 +102,6 @@ def sanitize_error(exc: BaseException, fallback: str = "Operation failed") -> st
     if isinstance(exc, subprocess.CalledProcessError):
         # The return code is safe to expose; the command output is not.
         return f"Command failed (exit code {exc.returncode})"
-    if isinstance(exc, FileNotFoundError):
-        # FileNotFoundError in a subprocess context usually means the binary
-        # is not on PATH. Don't expose the PATH itself.
-        return "Command not found"
 
     # ── JSON parsing errors ───────────────────────────────────────────────────
     if isinstance(exc, (json.JSONDecodeError, ValueError)):

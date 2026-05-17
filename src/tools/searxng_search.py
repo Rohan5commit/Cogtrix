@@ -89,7 +89,7 @@ def searxng_search(query: str, num_results: int = 5, language: str = "en") -> st
     except httpx.RequestError as e:
         return f"Error: Could not connect to SearXNG at {base_url}: {_sanitize_search_error(e)}"
     except Exception as e:
-        return f"Error: {e}"
+        return f"Error: {_sanitize_search_error(e)}"
 
     results = data.get("results", [])[:num_results]
     if not results:
