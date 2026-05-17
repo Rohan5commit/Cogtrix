@@ -1738,6 +1738,9 @@ def build_agent_graph(
     _MAX_REQUEST_TOOLS_NOOPS = 3
     _MAX_TOOL_CALL_HISTORY = 256
     _history_lock = threading.Lock()
+    # Pending events for in-flight tool calls (BUG-1293): maps call_key -> threading.Event.
+    # Used to block duplicate parallel threads until the first thread stores the result.
+    _pending_events: dict[str, threading.Event] = {}
     # Per-tool call counter: tracks how many times each tool is called this turn.
     # After _TOOL_BUDGET_SOFT calls, a synthesis hint is appended to the output.
     # After _TOOL_BUDGET_HARD calls, the tool returns a stop message.
@@ -2358,6 +2361,51 @@ def build_agent_graph(
         if dup is not None:
             return dup
 
+        # ── TOCTOU guard (BUG-1293) ───────────────────────────────────────
+        # Atomically check-and-reserve the cache slot so that parallel
+        # duplicate tool calls invoke the tool only once.  Threads that
+        # arrive while another thread is executing block on an Event until
+        # the result is stored, then return the cached result.
+        if call_key is not None:
+            with _history_lock:
+                cached = _per_run_state[0].tool_call_history.get(call_key)
+                if cached is not None:
+                    _per_run_state[0].tool_call_history.move_to_end(call_key)
+                    return ToolMessage(
+                        content=(
+                            "[Duplicate call — returning cached result. Do NOT repeat this call.]\n\n"
+                            + cached
+                        ),
+                        tool_call_id=call["id"],
+                        name=call["name"],
+                    )
+                if call_key in _pending_events:
+                    _wait_event = _pending_events[call_key]
+                else:
+                    _wait_event = None
+                    _pending_events[call_key] = threading.Event()
+            if _wait_event is not None:
+                _wait_event.wait(timeout=30.0)
+                with _history_lock:
+                    cached = _per_run_state[0].tool_call_history.get(call_key)
+                    if cached is not None:
+                        _per_run_state[0].tool_call_history.move_to_end(call_key)
+                        return ToolMessage(
+                            content=(
+                                "[Duplicate call — returning cached result. Do NOT repeat this call.]\n\n"
+                                + cached
+                            ),
+                            tool_call_id=call["id"],
+                            name=call["name"],
+                        )
+                # Should not reach here, but fall through to execute if it does
+                _log = get_logger()
+                _log.warning(
+                    "TOCTOU wait timed out for %s — falling through to execute",
+                    call_key,
+                )
+        # ───────────────────────────────────────────────────────────────────
+
         tool_name = call["name"]
 
         # ── Per-tool call budget ──────────────────────────────────────────
@@ -2466,7 +2514,18 @@ def build_agent_graph(
                     if _nudge:
                         content += _nudge
                     content = _cap_history_tool_content(content)
-                    _store_call_result(call, content, key=call_key)
+                    if call_key is not None:
+                        # Inlined from _store_call_result() so the history write
+                        # and Event signalling happen atomically under _history_lock.
+                        # Splitting them re-introduces the TOCTOU race (BUG-1293).
+                        with _history_lock:
+                            _per_run_state[0].tool_call_history[call_key] = content[:500]
+                            _per_run_state[0].tool_call_history.move_to_end(call_key)
+                            if len(_per_run_state[0].tool_call_history) > _MAX_TOOL_CALL_HISTORY:
+                                _per_run_state[0].tool_call_history.popitem(last=False)
+                            _event = _pending_events.pop(call_key, None)
+                        if _event is not None:
+                            _event.set()
                     result.content = content
                     _tool_span.set_attribute("tool.status", "success")
                     _tool_span.set_attribute(
@@ -2476,7 +2535,18 @@ def build_agent_graph(
                     return result
                 text = str(result) if result is not None else ""
                 text = _cap_history_tool_content(text)
-                _store_call_result(call, text, key=call_key)
+                if call_key is not None:
+                    # Inlined from _store_call_result() so the history write
+                    # and Event signalling happen atomically under _history_lock.
+                    # Splitting them re-introduces the TOCTOU race (BUG-1293).
+                    with _history_lock:
+                        _per_run_state[0].tool_call_history[call_key] = text[:500]
+                        _per_run_state[0].tool_call_history.move_to_end(call_key)
+                        if len(_per_run_state[0].tool_call_history) > _MAX_TOOL_CALL_HISTORY:
+                            _per_run_state[0].tool_call_history.popitem(last=False)
+                        _event = _pending_events.pop(call_key, None)
+                    if _event is not None:
+                        _event.set()
                 _tool_span.set_attribute("tool.status", "success")
                 _tool_span.set_attribute(
                     "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
@@ -2488,8 +2558,18 @@ def build_agent_graph(
                     name=tool_name,
                 )
         except UserCancelledRun:
+            if call_key is not None:
+                with _history_lock:
+                    _event = _pending_events.pop(call_key, None)
+                if _event is not None:
+                    _event.set()
             raise
         except Exception as exc:
+            if call_key is not None:
+                with _history_lock:
+                    _event = _pending_events.pop(call_key, None)
+                if _event is not None:
+                    _event.set()
             log = get_logger()
             log.warning("Tool %s raised: %s", tool_name, exc, exc_info=True)
             return ToolMessage(
@@ -2668,6 +2748,9 @@ def build_agent_graph(
                     _current.update(_new)
             else:
                 setattr(_per_run_state[0], _f.name, _new)
+
+        with _history_lock:
+            _pending_events.clear()
 
         with _checkpoint_store_lock:
             _checkpoint_store.clear()
