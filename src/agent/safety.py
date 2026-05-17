@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from src.logging_config import get_logger
+from src.tools.file_ops import _validate_path
 
 log = get_logger()
 
@@ -144,7 +145,11 @@ def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]
             new_content = tool_input.get("content", "")
             if not path_str:
                 return None
-            path = Path(path_str)
+            is_valid, error, resolved = _validate_path(path_str, is_write=True)
+            if not is_valid:
+                log.warning("_compute_file_diff path validation failed for %r: %s", path_str, error)
+                return None
+            path = resolved if resolved is not None else Path(path_str)
             if not path.is_absolute():
                 path = Path.cwd() / path_str
             old_content = (
@@ -169,7 +174,11 @@ def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]
             new_str = tool_input.get("new_str", "")
             if not path_str:
                 return None
-            path = Path(path_str)
+            is_valid, error, resolved = _validate_path(path_str, is_write=True)
+            if not is_valid:
+                log.warning("_compute_file_diff path validation failed for %r: %s", path_str, error)
+                return None
+            path = resolved if resolved is not None else Path(path_str)
             if not path.is_absolute():
                 path = Path.cwd() / path_str
             if not path.exists():
