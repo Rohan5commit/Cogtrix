@@ -106,12 +106,16 @@ src/
 │   ├── defaults.py        # Default models, embedding models, base URLs, env var names, presets
 │   ├── openai.py          # OpenAI and compatible APIs (xAI, vLLM, Groq, Together)
 │   ├── ollama.py          # Ollama local inference
-│   ├── anthropic.py       # Anthropic Claude
-│   └── google.py          # Google Gemini
+    │   ├── anthropic.py       # Anthropic Claude
+    │   └── google.py          # Google Gemini
 ├── orchestration/
 │   ├── run_config.py      # AgentRunConfig dataclass (29 fields: LLM, tools, compression, ownership classifier, decision accountability)
 │   ├── runner.py          # run_agent() entry point, response extraction, ToolCallLogger
 │   ├── graph.py           # LangGraph StateGraph: call_model, process_tools, handle_phantom
+│   ├── nodes/             # Graph node implementations
+│   │   ├── call_model.py  # LLM invocation node (binds tools, prepends system message)
+│   │   ├── process_tools.py  # Tool execution + on-demand tool expansion
+│   │   └── recovery.py    # Recovery strategies (step limit, phantom, recursion)
 │   ├── phases.py          # Research delegation, deep think, execution phase, step-limit recovery
 │   ├── intent.py          # Intent detection, task complexity, ownership classification pipeline
 │   ├── compression.py     # Context compression: apply_message_compression()
@@ -144,7 +148,7 @@ src/
 │   │       ├── messages.py      # MessageRepository
 │   │       ├── tokens.py        # RefreshTokenRepository
 │   │       ├── api_keys.py      # ApiKeyRepository
-│   │       ├── organization.py  # OrganizationRepository (multi-tenancy)
+│   │       ├── organizations.py  # OrganizationRepository (multi-tenancy)
 │   │       ├── teams.py         # TeamRepository, TeamMembershipRepository
 │   │       ├── workspaces.py    # WorkspaceRepository
 │   │       ├── plans.py         # PlanRepository
@@ -387,6 +391,8 @@ User Input
     │                        ├── /think <task> → deep_think() directly
     │                        ├── /delegate <task> → forced delegation pipeline
     │                        ├── /paste → multi-line input mode
+    │                        ├── /mcp [restart [name]] → list or restart MCP servers
+    │                        ├── /memory, /agents, /tasks, /spawn, /goal, /undo, /compact, /retry
     │                        └── /quit → exit
     │
     └── Regular text     → Agent processing pipeline
@@ -414,12 +420,20 @@ User Input
 | `/verbose` | `/v` | Toggle verbose logging |
 | `/paste` | `/P` | Enter multi-line paste mode |
 | `/clear` | `/c` | Clear conversation history |
+| `/memory` | `/mem` | Show / inspect current memory state and rolling summary |
+| `/agents` | | List or inspect named agents from AGENTS.md; supports `reload` |
+| `/tasks` | `/task` | List background tasks; view details or filter by status |
+| `/spawn` | | Submit a background task for a named agent |
+| `/goal` | `/goals` | Manage session goals: set, complete, abandon, list |
+| `/undo` | | Remove the last exchange from conversation memory |
+| `/compact` | | Compress context in place — summarise old messages without deleting history |
+| `/retry` | | Re-run the last prompt through the agent |
 
-Hidden commands (not in `/help` listing):
+Note: the `/help` listing groups commands into four categories (Session & Config, Tools & Reasoning, Logging, Input & Other). The following commands are available but not shown in `/help` — they are excluded by design, not via a programmatic `hidden` attribute on `SlashCommand`:
 
 | Command | Aliases | Description |
 |---------|---------|-------------|
-| `/system_prompt` | `/sp` | Display the full system prompt |
+| `/system_prompt` | | Display the full system prompt |
 
 ### 3. Orchestration Layer (`src/orchestration/`)
 
