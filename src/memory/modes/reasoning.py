@@ -144,11 +144,17 @@ class ReasoningMemoryManager(BaseMemoryManager):
     # --- Section freshness helpers (F5 prefix gating) ---
 
     def _touch_section(self, section: str) -> None:
-        """Record that *section* was modified on the current turn."""
+        """Record that *section* was modified on the current turn.
+
+        CALLER MUST HOLD _mode_lock.
+        """
         self._section_ts[section] = self._turn_count
 
     def _is_section_fresh(self, section: str) -> bool:
-        """Return True if *section* was modified within the staleness window."""
+        """Return True if *section* was modified within the staleness window.
+
+        CALLER MUST HOLD _mode_lock.
+        """
         ts = self._section_ts.get(section)
         if ts is None:
             return False
@@ -592,15 +598,16 @@ class ReasoningMemoryManager(BaseMemoryManager):
                 self._set_msg_ts(ai_msg)
                 self._messages.append(ai_msg)
 
-        # Layer-1a: accumulate tokens since last summary update (protected by _hybrid_lock in base)
+        # Layer-1a: accumulate tokens since last summary update
         from src.memory.manager import _msg_tokens
 
-        self._tokens_since_summary += _msg_tokens(human_msg)
-        if agent_messages is not None:
-            self._tokens_since_summary += _msg_tokens(agent_messages[-1])
-        else:
-            self._tokens_since_summary += _msg_tokens(ai_msg)
-        self._check_summary_token_ttl()
+        with self._hybrid_lock:
+            self._tokens_since_summary += _msg_tokens(human_msg)
+            if agent_messages is not None:
+                self._tokens_since_summary += _msg_tokens(agent_messages[-1])
+            else:
+                self._tokens_since_summary += _msg_tokens(ai_msg)
+            self._check_summary_token_ttl_locked()
 
         # Incrementally summarize messages outside the sliding window
         window_size = self._mode_config["working_memory_size"]

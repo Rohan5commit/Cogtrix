@@ -417,8 +417,11 @@ class BaseMemoryManager(ABC):
                     self.session_id,
                 )
 
-    def _check_summary_token_ttl(self) -> None:
-        """Reset the rolling summary when token churn exceeds threshold."""
+    def _check_summary_token_ttl_locked(self) -> None:
+        """Reset the rolling summary when token churn exceeds threshold.
+
+        CALLER MUST HOLD _hybrid_lock.
+        """
         mode_config = getattr(self, "_mode_config", None)
         if isinstance(mode_config, dict):
             max_tokens = mode_config.get("summary_max_uncovered_tokens")
@@ -427,10 +430,9 @@ class BaseMemoryManager(ABC):
         if max_tokens is None:
             return
 
-        with self._hybrid_lock:
-            tokens_since = self._tokens_since_summary
-            # Capture timestamp for TOCTOU guard — same pattern as _check_summary_ttl.
-            summary_updated_at = self._summary_last_updated_at
+        tokens_since = self._tokens_since_summary
+        # Capture timestamp for TOCTOU guard — same pattern as _check_summary_ttl.
+        summary_updated_at = self._summary_last_updated_at
 
         if tokens_since >= int(max_tokens):
             # If a background summarizer is running, defer reset. The TOCTOU
@@ -455,11 +457,18 @@ class BaseMemoryManager(ABC):
                 tokens_since,
                 max_tokens,
             )
-            if not self._reset_summary_state(expected_summary_last_updated_at=summary_updated_at):
+            if not self._reset_summary_state_locked(
+                expected_summary_last_updated_at=summary_updated_at
+            ):
                 log.debug(
                     "Rolling summary refreshed during token-TTL check for session %s; skipping reset",
                     self.session_id,
                 )
+
+    def _check_summary_token_ttl(self) -> None:
+        """Reset the rolling summary when token churn exceeds threshold."""
+        with self._hybrid_lock:
+            self._check_summary_token_ttl_locked()
 
     def _get_hybrid_snapshot(
         self, *, block: bool = True, timeout: float = 0.0
@@ -1281,6 +1290,28 @@ class BaseMemoryManager(ABC):
         if self._vector_store is not None:
             self._vector_store.save()
 
+    def _reset_summary_state_locked(
+        self, expected_summary_last_updated_at: datetime | None = None
+    ) -> bool:
+        """Clear just the rolling summary and its persisted metadata.
+
+        CALLER MUST HOLD _hybrid_lock.
+
+        Returns True when the reset is applied. If an expected timestamp is
+        provided and the live summary was refreshed in the meantime, the reset
+        is skipped and False is returned.
+        """
+        if (
+            expected_summary_last_updated_at is not None
+            and self._summary_last_updated_at != expected_summary_last_updated_at
+        ):
+            return False
+        self._summary = None
+        self._summary_msg_idx = 0
+        self._summary_last_updated_at = None
+        self._tokens_since_summary = 0
+        return True
+
     def _reset_summary_state(
         self, expected_summary_last_updated_at: datetime | None = None
     ) -> bool:
@@ -1291,22 +1322,14 @@ class BaseMemoryManager(ABC):
         is skipped and False is returned.
         """
         with self._hybrid_lock:
-            if (
-                expected_summary_last_updated_at is not None
-                and self._summary_last_updated_at != expected_summary_last_updated_at
-            ):
-                return False
-            self._summary = None
-            self._summary_msg_idx = 0
-            self._summary_last_updated_at = None
-            self._tokens_since_summary = 0
+            result = self._reset_summary_state_locked(expected_summary_last_updated_at)
         try:
             meta_path = self._hybrid_meta_path()
             if meta_path.exists():
                 meta_path.unlink(missing_ok=True)
         except Exception:
             pass
-        return True
+        return result
 
     def reset_summary_state(self) -> None:
         """Reset rolling summary state without disturbing the message history."""
