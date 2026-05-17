@@ -274,9 +274,10 @@ class TestCreateSafeToolWrapper:
 class TestComputeDiff:
     """Tests for _compute_file_diff() — the diff preview helper."""
 
-    def test_write_file_new_file_returns_diff(self, tmp_path):
+    def test_write_file_new_file_returns_diff(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "new.txt"
         result = _compute_file_diff("write_file", {"path": str(p), "content": "hello\n"})
         assert result is not None
@@ -284,17 +285,19 @@ class TestComputeDiff:
         assert path_str == str(p)
         assert any("+hello" in line for line in diff_lines)
 
-    def test_write_file_no_change_returns_none(self, tmp_path):
+    def test_write_file_no_change_returns_none(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "existing.txt"
         p.write_text("hello\n")
         result = _compute_file_diff("write_file", {"path": str(p), "content": "hello\n"})
         assert result is None
 
-    def test_write_file_existing_file_returns_diff(self, tmp_path):
+    def test_write_file_existing_file_returns_diff(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "existing.txt"
         p.write_text("old content\n")
         result = _compute_file_diff("write_file", {"path": str(p), "content": "new content\n"})
@@ -309,24 +312,27 @@ class TestComputeDiff:
         result = _compute_file_diff("write_file", {"path": "", "content": "x"})
         assert result is None
 
-    def test_patch_file_not_exists_returns_none(self, tmp_path):
+    def test_patch_file_not_exists_returns_none(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "missing.txt"
         result = _compute_file_diff("patch_file", {"path": str(p), "old_str": "x", "new_str": "y"})
         assert result is None
 
-    def test_patch_file_ambiguous_returns_none(self, tmp_path):
+    def test_patch_file_ambiguous_returns_none(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "f.txt"
         p.write_text("x\nx\n")
         result = _compute_file_diff("patch_file", {"path": str(p), "old_str": "x", "new_str": "y"})
         assert result is None
 
-    def test_patch_file_returns_diff(self, tmp_path):
+    def test_patch_file_returns_diff(self, tmp_path, monkeypatch):
         from src.agent.safety import _compute_file_diff
 
+        monkeypatch.chdir(tmp_path)
         p = tmp_path / "f.txt"
         p.write_text("hello world\n")
         result = _compute_file_diff(
@@ -346,6 +352,43 @@ class TestComputeDiff:
         from src.agent.safety import _compute_file_diff
 
         result = _compute_file_diff("patch_file", {"path": "", "old_str": "x", "new_str": "y"})
+        assert result is None
+
+    def test_write_file_path_traversal_returns_none(self):
+        from src.agent.safety import _compute_file_diff
+
+        result = _compute_file_diff("write_file", {"path": "/etc/passwd", "content": "pwned\n"})
+        assert result is None
+
+    def test_patch_file_path_traversal_returns_none(self):
+        from src.agent.safety import _compute_file_diff
+
+        result = _compute_file_diff(
+            "patch_file",
+            {"path": "/etc/passwd", "old_str": "root", "new_str": "toor"},
+        )
+        assert result is None
+
+    def test_write_file_dotdot_traversal_returns_none(self, tmp_path):
+        from src.agent.safety import _compute_file_diff
+
+        result = _compute_file_diff(
+            "write_file",
+            {"path": str(tmp_path / ".." / ".." / "secret.txt"), "content": "x"},
+        )
+        assert result is None
+
+    def test_patch_file_dotdot_traversal_returns_none(self, tmp_path):
+        from src.agent.safety import _compute_file_diff
+
+        result = _compute_file_diff(
+            "patch_file",
+            {
+                "path": str(tmp_path / ".." / ".." / "secret.txt"),
+                "old_str": "a",
+                "new_str": "b",
+            },
+        )
         assert result is None
 
 
@@ -398,9 +441,9 @@ class TestRunConfirmationPromptExtended:
                 pass
 
         result = run_confirmation_prompt("my_tool", {}, _NoneUI())
-        assert (
-            result == ConfirmationResult.DENIED_ONCE
-        ), "None from read_choice() must return DENIED_ONCE"
+        assert result == ConfirmationResult.DENIED_ONCE, (
+            "None from read_choice() must return DENIED_ONCE"
+        )
 
     def test_none_choice_logs_warning(self, caplog):
         """read_choice() returning None must log a WARNING mentioning the tool name."""
@@ -431,9 +474,9 @@ class TestRunConfirmationPromptExtended:
         warning_records = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert warning_records, "Expected at least one WARNING log record when read_choice is None"
         combined = " ".join(r.getMessage() for r in warning_records)
-        assert (
-            "dangerous_tool" in combined
-        ), f"WARNING must mention the tool name 'dangerous_tool'; got: {combined!r}"
+        assert "dangerous_tool" in combined, (
+            f"WARNING must mention the tool name 'dangerous_tool'; got: {combined!r}"
+        )
 
 
 class TestConfirmationLockModel:
