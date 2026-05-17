@@ -1398,8 +1398,8 @@ class TestGuardrailPipeline:
     # skip_trusted_checks regression tests — issue #1076
     # -------------------------------------------------------------------------
 
-    def test_skip_trusted_checks_bypasses_rate_limit(self):
-        """Rate-limit fires for normal callers but is skipped for trusted operators."""
+    def test_skip_trusted_checks_bypasses_rate_limit_via_skip_param(self):
+        """Rate-limit fires for normal callers but is skipped for trusted operators via skip_trusted_checks param."""
         pipeline = self._pipeline({"rate_limit": {"per_minute": 1, "per_hour": 100}})
         # Exhaust the rate limit for normal callers
         with patch("src.assistant.guardrails.time.monotonic", return_value=1000.0):
