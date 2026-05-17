@@ -192,9 +192,9 @@ class TestGenerateSummary:
         )
         assert not exc_holder, f"generate_summary raised an unexpected exception: {exc_holder[0]}"
         assert result_holder, "generate_summary returned no result"
-        assert result_holder[0] == "prior summary", (
-            f"Expected existing_summary fallback on timeout, got {result_holder[0]!r}"
-        )
+        assert (
+            result_holder[0] == "prior summary"
+        ), f"Expected existing_summary fallback on timeout, got {result_holder[0]!r}"
 
 
 class TestDistillSummary:
