@@ -589,6 +589,18 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
     if not resolved.is_file():
         return f"Error: Not a file: {path}"
 
+    try:
+        file_size = resolved.stat().st_size
+    except OSError as e:
+        return f"Error: Could not read file metadata: {e}"
+
+    _MAX_READ_BYTES = 100 * 1024 * 1024  # 100 MB
+    if file_size > _MAX_READ_BYTES:
+        return (
+            f"Error: File too large ({file_size / (1024 * 1024):.1f} MB). "
+            f"Maximum readable size is {_MAX_READ_BYTES // (1024 * 1024)} MB."
+        )
+
     lock = _get_append_lock(str(resolved))
     with lock:
         try:
