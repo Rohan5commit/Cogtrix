@@ -263,8 +263,13 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
 
     def prepare_context(self, user_input: str) -> MemoryContext:
         """Prepare code-optimized context for LLM."""
-        # Record the moment the user sent this message
-        self._pending_user_ts = self._now_ts()
+        # Record the moment the user sent this message.
+        # Protected by _hybrid_lock so concurrent prepare_context() calls
+        # do not silently overwrite each other's timestamps before update()
+        # can consume them (issue #1344).
+        with self._hybrid_lock:
+            self._captured_user_ts = self._now_ts()
+            self._pending_user_ts = self._captured_user_ts
 
         # ── Mode-specific prefix (task, files, errors, changes) ──────────
         # Built before message selection so both paths return a consistent prefix.
@@ -410,14 +415,18 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
         agent_messages: list[Any] | None = None,
     ) -> None:
         """Update memory and extract code-related information."""
+        # Capture timestamp under _hybrid_lock (matches lock used in
+        # prepare_context to write it — issue #1344).
+        with self._hybrid_lock:
+            ts_to_apply = self._pending_user_ts
+            self._pending_user_ts = None
         with self._mode_lock:
             # --- Build the human message (always needed) ----------------
             if HumanMessage is not None:
                 human_msg: Any = HumanMessage(content=user_input)
             else:
                 human_msg = {"type": "human", "content": user_input}
-            self._set_msg_ts(human_msg, self._pending_user_ts)
-            self._pending_user_ts = None
+            self._set_msg_ts(human_msg, ts_to_apply)
 
             self._messages.append(human_msg)
 

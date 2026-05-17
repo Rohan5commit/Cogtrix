@@ -1864,6 +1864,109 @@ class TestExtendRunWiring:
 
 
 # ---------------------------------------------------------------------------
+# TestResetForNewRun
+# ---------------------------------------------------------------------------
+
+
+class TestResetForNewRun:
+    """Regression tests for #1292 — _reset_for_new_run must zero every PerRunState field."""
+
+    def test_reset_for_new_run_zeros_all_per_run_state_fields(self):
+        """Dirties every field, calls _reset_for_new_run, and asserts all are reset."""
+        from dataclasses import fields
+
+        from src.orchestration.graph import PerRunState
+
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+
+        state = graph._per_run_state[0]
+
+        # Capture the pristine initial values before we dirt anything.
+        # tool_lookup / active_names / tool_catalog are rebuilt from
+        # active_tools_list, which may contain auto-injected tools (e.g.
+        # checkpoint), so we compare against the initial state rather than
+        # hard-coding empty collections.
+        initial_lookup = dict(state.tool_lookup)
+        initial_names = set(state.active_names)
+        initial_catalog = dict(state.tool_catalog)
+
+        # Dirt every scalar counter / flag.
+        state.phantom_count[0] = 99
+        state.fabrication_count[0] = 99
+        state.action_intent_count[0] = 99
+        state.incompleteness_nudge_given[0] = 99
+        state.expansion_count[0] = 99
+        state.auto_expansion_count[0] = 99
+        state.call_count[0] = 99
+        state.last_input_tokens[0] = 99
+        state.request_tools_noop_count[0] = 99
+        state.tool_version[0] = 42
+        state.last_tool_version[0] = 42
+        state.last_reflection_at[0] = 99
+        state.last_tool_health_check_at[0] = 99
+        state.stuck_threshold_calibrated[0] = True
+        state.stuck_no_checkpoint_threshold[0] = 99
+        state.consecutive_errors[0] = 99
+        state.force_thinking_break[0] = True
+        state.consecutive_identical_error_count[0] = 99
+        state.last_identical_error_signature[0] = ("a", "b")
+        state.last_checkpoint_count[0] = 99
+        state.rounds_since_checkpoint[0] = 99
+        state.calls_since_last_checkpoint[0] = 99
+
+        # Dirt every collection.
+        state.tool_call_history["key"] = "value"
+        state.tool_call_counts["key"] = 99
+        state.same_file_writes["file"] = 99
+        state.bound_cache["key"] = "value"
+        state.compression_cache["key"] = "value"
+        state.tool_lookup["key"] = "value"
+        state.active_names.add("key")
+        state.tool_catalog["key"] = "value"
+        state.available_tools_ref[0] = {"dirty": True}
+
+        graph._reset_for_new_run({}, OrderedDict(), {})
+
+        # Verify every field against its expected post-reset value.
+        for f in fields(PerRunState):
+            actual = getattr(state, f.name)
+            if f.name == "tool_version":
+                # Should be incremented, not zeroed.
+                assert actual[0] == 43, f"{f.name} should be incremented (got {actual[0]})"
+            elif f.name == "tool_lookup":
+                assert (
+                    actual == initial_lookup
+                ), f"{f.name} was not rebuilt correctly (got {actual!r})"
+            elif f.name == "active_names":
+                assert (
+                    actual == initial_names
+                ), f"{f.name} was not rebuilt correctly (got {actual!r})"
+            elif f.name == "tool_catalog":
+                assert (
+                    actual == initial_catalog
+                ), f"{f.name} was not rebuilt correctly (got {actual!r})"
+            elif f.name == "available_tools_ref":
+                assert actual == [{}], f"{f.name} should be [{{}}] (got {actual!r})"
+            elif f.name == "bound_cache":
+                assert (
+                    actual == OrderedDict()
+                ), f"{f.name} should be empty OrderedDict (got {actual!r})"
+            elif f.name == "compression_cache":
+                assert actual == {}, f"{f.name} should be empty dict (got {actual!r})"
+            else:
+                expected = getattr(PerRunState(), f.name)
+                assert actual == expected, f"{f.name} was not reset: {actual!r} != {expected!r}"
+
+
+# ---------------------------------------------------------------------------
 # TestToolHealthCheck
 # ---------------------------------------------------------------------------
 

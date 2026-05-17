@@ -139,7 +139,12 @@ def _is_blocked_ip(ip_str: str) -> bool:
     if ip in _CGNAT_NETWORK:
         return True
     return (
-        ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
     )
 
 
