@@ -700,6 +700,6 @@ class TestPendingUserTsLockRegression:
                 stored_ts.append(msg.get("timestamp"))
         # We expect at least 2 human messages (one from each thread)
         assert len(stored_ts) >= 2, f"Expected >= 2 messages, got {len(stored_ts)}"
-        assert all(ts is not None for ts in stored_ts), (
-            "All human messages must have a timestamp after the fix"
-        )
+        assert all(
+            ts is not None for ts in stored_ts
+        ), "All human messages must have a timestamp after the fix"
