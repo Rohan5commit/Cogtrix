@@ -42,3 +42,4 @@ def get_version_string() -> str:
     if commit:
         return f"{__version__}+{commit}"
     return __version__
+
