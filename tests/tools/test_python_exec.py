@@ -525,3 +525,43 @@ class TestToolConfigDescription:
         monkeypatch.setattr(mod, "_AVAILABLE_OPTIONAL", {})
         desc_empty = mod._build_description()
         assert "Optional:" not in desc_empty
+
+
+class TestDatascienceModulesSecurity:
+    """Regression: COGTRIX_ENABLE_DATASCIENCE_MODULES config flag must gate
+    numpy/pandas/scipy access in the python_exec sandbox.
+    """
+
+    def test_numpy_blocked_when_flag_false(self) -> None:
+        """With enable_datascience_modules=False, numpy import must fail."""
+        import src.tools.python_exec as mod
+
+        mod.configure_datascience_modules(False)
+        result = execute_python("import numpy")
+        assert (
+            "error" in result.lower()
+            or "not allowed" in result.lower()
+            or "restricted" in result.lower()
+        )
+
+    def test_numpy_genfromtxt_blocked_when_flag_false(self) -> None:
+        """numpy.genfromtxt must return a security error when flag is False."""
+        import src.tools.python_exec as mod
+
+        mod.configure_datascience_modules(False)
+        result = execute_python('import numpy; numpy.genfromtxt("/etc/passwd")')
+        assert (
+            "error" in result.lower()
+            or "not allowed" in result.lower()
+            or "restricted" in result.lower()
+        )
+
+    def test_numpy_available_when_flag_true(self) -> None:
+        """With enable_datascience_modules=True, numpy must be importable."""
+        import src.tools.python_exec as mod
+
+        mod.configure_datascience_modules(True)
+        result = execute_python("import numpy as np; np.array([1, 2, 3]).tolist()")
+        assert "[1, 2, 3]" in result
+        # Restore safe state
+        mod.configure_datascience_modules(False)
