@@ -15,6 +15,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from src.tools.error_sanitizer import sanitize_shell_error as _sanitize_shell_error
+
 # Application install directory — allows read/write access similar to file_ops.
 _APP_DIR: Path = Path(__file__).resolve().parent.parent.parent
 
@@ -320,7 +322,7 @@ def execute_shell_command(
     except PermissionError:
         return "Error: Permission denied executing command"
     except Exception as e:  # noqa: BLE001
-        return f"Error executing command ({type(e).__name__}): {e}"
+        return f"Error executing command: {_sanitize_shell_error(e)}"
 
 
 # Tool metadata for registry

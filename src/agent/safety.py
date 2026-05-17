@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from src.logging_config import get_logger
 from src.tools.file_ops import _validate_path
 
+from src.tools.error_sanitizer import sanitize_error as _sanitize_error
+
 log = get_logger()
 
 # Regex to strip absolute paths from exception messages so internal filesystem
@@ -384,11 +386,9 @@ def create_safe_tool_wrapper(
             raise
         except Exception as e:
             log.warning("Tool %s execution error: %s", tool_name, e, exc_info=True)
-            # Sanitize absolute paths from the error message before returning
-            # to the agent — FileNotFoundError, PermissionError etc. can expose
-            # internal filesystem layout.
-            sanitized_msg = _ABS_PATH_RE.sub("<path>", str(e))
-            return f"Tool execution error ({type(e).__name__}): {sanitized_msg}"
+            # Sanitize the error message — no exception class names or library
+            # internals to the agent, and no absolute filesystem paths.
+            return f"Tool execution error: {_sanitize_error(e)}"
         finally:
             if _activity_spinner is not None:
                 _activity_spinner.clear_context()
