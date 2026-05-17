@@ -474,3 +474,40 @@ class TestDefaultSessionContextIsolation:
         reset_default_session()
         state_second = _get_session_state(None)
         assert state_first is not state_second
+
+
+class TestToolConfigDescription:
+    """Regression: TOOL_CONFIG description must stay in sync with module state."""
+
+    def test_configure_datascience_modules_updates_description(self, monkeypatch) -> None:
+        """configure_datascience_modules(True) must refresh TOOL_CONFIG['description']."""
+        import src.tools.python_exec as mod
+
+        # Capture the baseline description (may or may not mention optional modules)
+        baseline = mod.TOOL_CONFIG["description"]
+
+        # Enable datascience modules — only actually-importable ones are listed
+        mod.configure_datascience_modules(True)
+
+        updated = mod.TOOL_CONFIG["description"]
+        # numpy is available in the test environment; pandas/scipy may not be
+        assert "numpy" in updated
+
+        # Restore state
+        monkeypatch.setattr(mod, "_AVAILABLE_OPTIONAL", {})
+        mod.configure_datascience_modules(False)
+        restored = mod.TOOL_CONFIG["description"]
+        assert "numpy" not in restored
+        assert restored == baseline or "Optional:" not in restored
+
+    def test_build_description_reflects_current_state(self, monkeypatch) -> None:
+        """_build_description() must use the live _AVAILABLE_OPTIONAL dict."""
+        import src.tools.python_exec as mod
+
+        monkeypatch.setattr(mod, "_AVAILABLE_OPTIONAL", {"numpy": True})
+        desc = mod._build_description()
+        assert "Optional: numpy." in desc
+
+        monkeypatch.setattr(mod, "_AVAILABLE_OPTIONAL", {})
+        desc_empty = mod._build_description()
+        assert "Optional:" not in desc_empty

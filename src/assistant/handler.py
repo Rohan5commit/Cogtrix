@@ -285,9 +285,17 @@ class MessageHandler:
 
         return self._guardrails.sanitize_output(text)
 
-    def _check_guardrails(self, msg: IncomingMessage, session: Any, channel: Channel) -> bool:
-        """Return True if input passes guardrails; on failure, send blocked response and return False."""
-        result = self._guardrails.check_input(msg.text, msg.chat_id)
+    def _check_guardrails(
+        self, msg: IncomingMessage, session: Any, channel: Channel, *, skip_trusted: bool = False
+    ) -> bool:
+        """Return True if input passes guardrails; on failure, send blocked response and return False.
+
+        Args:
+            skip_trusted: If True, bypass rate-limiting and blacklist checks (trusted operator).
+        """
+        result = self._guardrails.check_input(
+            msg.text, msg.chat_id, skip_trusted_checks=skip_trusted
+        )
         if not result.is_safe:
             session.guardrail_violations += 1
             log.warning(
@@ -828,6 +836,10 @@ class MessageHandler:
 
         with session.lock:
             session.last_activity = time.monotonic()
+            # Operator-originated messages skip rate-limit/blacklist (trusted) but
+            # still run injection detection and encoding checks (#1076).
+            if not self._check_guardrails(synthetic_msg, session, channel, skip_trusted=True):
+                return "[Operator instruction blocked — injection or encoding detected]", None
             context, combined_prefix = self._prepare_context(synthetic_msg, session)
 
             effective_prompt, user_input, history, wf_excluded, wf_approved = (

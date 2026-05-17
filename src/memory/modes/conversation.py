@@ -305,7 +305,7 @@ class ConversationMemoryManager(BaseMemoryManager):
             # mutates self._messages concurrently.
             messages_snapshot = list(self._messages)
 
-        # Layer-1a: accumulate tokens since last summary update
+        # Layer-1a: accumulate tokens since last summary update (protected by _hybrid_lock in base)
         from src.memory.manager import _msg_tokens
 
         with self._hybrid_lock:

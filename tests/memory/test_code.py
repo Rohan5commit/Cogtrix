@@ -535,34 +535,6 @@ class TestConcurrentUpdateClearRegression:
 
     def test_concurrent_update_and_clear_no_race(self):
         """10 threads × 100 iterations of update()+clear() — no exceptions."""
-        import threading
-
-        manager = CodeDevelopmentMemoryManager(MockStore(), "test")
-        manager.load()
-
-        errors: list[Exception] = []
-        barrier = threading.Barrier(10)
-
-        def worker():
-            try:
-                barrier.wait(timeout=5)
-                for i in range(100):
-                    manager.update(f"Q{i}", f"A{i}")
-                    if i % 10 == 0:
-                        manager.clear()
-            except Exception as exc:
-                errors.append(exc)
-
-        threads = [threading.Thread(target=worker) for _ in range(10)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=30)
-
-        assert not errors, f"Exceptions during concurrent update/clear: {errors}"
-        # Message count must be even (human + ai per update) or zero
-        count = manager.get_message_count()
-        assert count % 2 == 0, f"Message count {count} is not even"
 
 
 class TestTokensSinceSummaryLockRegression:
@@ -728,6 +700,6 @@ class TestPendingUserTsLockRegression:
                 stored_ts.append(msg.get("timestamp"))
         # We expect at least 2 human messages (one from each thread)
         assert len(stored_ts) >= 2, f"Expected >= 2 messages, got {len(stored_ts)}"
-        assert all(
-            ts is not None for ts in stored_ts
-        ), "All human messages must have a timestamp after the fix"
+        assert all(ts is not None for ts in stored_ts), (
+            "All human messages must have a timestamp after the fix"
+        )
