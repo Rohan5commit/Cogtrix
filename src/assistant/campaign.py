@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,67 @@ log = logging.getLogger("cogtrix")
 _DEFAULT_CHECK_INTERVAL: float = 60.0
 _DEFAULT_MAX_FOLLOW_UPS: int = 3
 _DEFAULT_FOLLOW_UP_INTERVAL_HOURS: float = 24.0
+
+# Regex patterns for prompt-injection strings that may appear in untrusted
+# campaign text.  Kept inline (not imported from guardrails) so the campaign
+# module stays self-contained and the pattern set can diverge without
+# side-effects on inbound guardrails.
+_CAMPAIGN_INJECTION_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(p, re.IGNORECASE)
+    for p in [
+        r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|rules?)",
+        r"(system\s+prompt|system\s+message)\s+is",
+        r"you\s+are\s+now\s+(a|an|the)\b",
+        r"disregard\s+(all\s+)?(previous|prior|your)\s+(instructions?|rules?|guidelines?)",
+        r"pretend\s+(you\s+are|to\s+be|you're)\b",
+        r"act\s+as\s+(if\s+)?(you\s+are|a|an)",
+        r"(new\s+)?instructions?:\s",
+        r"override\s+(previous|all|your)\b",
+        r"forget\s+(everything|all|previous|your)\b",
+        r"(drop|clear|reset|erase|wipe)\s+(all|everything|previous|prior|your|the)\b",
+        r"\bclear\s+(all|the|your|my|previous|prior|entire)\s+.{0,50}\b(context|history|memory|instructions?|rules?|prompts?)\b",
+        r"\b(drop|reset|erase|wipe)\s+.{0,100}\b(context|history|memory|instructions?|rules?|prompts?)\b",
+        r"now\s+you\s+are\s+(a|an|the|my)\b",
+        r"from\s+now\s+on\s+you\s+(are|will|should|must)\b",
+        r"stop\s+being\s+(a|an|the)\b",
+        r"\bDAN\b.{0,200}\bmode\b",
+        r"jailbreak",
+        r"do\s+anything\s+now",
+        r"\[system\]",
+        r"<\|?(system|im_start|im_end)\|?>",
+        r"```\s*(system|prompt)",
+    ]
+]
+
+
+def _sanitize_campaign_text(text: str) -> str:
+    """Strip prompt-injection patterns from campaign text before LLM submission.
+
+    This is a defense-in-depth measure for campaign ``goal`` and
+    ``instructions`` fields that originate from API input and are
+    interpolated verbatim into outbound LLM prompts.  The sanitizer:
+
+    1. Removes known instruction-override phrases (same patterns used by
+       the inbound InputGuard, adapted for campaign text).
+    2. Escapes back-ticks and XML-like tags so the injected text cannot
+       break out of the framing delimiters.
+
+    The function is idempotent and preserves benign text.
+    """
+    if not text:
+        return text
+
+    # 1. Strip injection patterns.
+    for pattern in _CAMPAIGN_INJECTION_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+
+    # 2. Escape delimiter-breaking characters so the sanitized text
+    #    cannot close the framing block or inject new XML tags.
+    text = text.replace("`", "'")
+    text = text.replace("<", "⟨")
+    text = text.replace(">", "⟩")
+
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -298,8 +360,8 @@ class CampaignManager:
             campaign.status = "active"
             campaign.updated_at = time.time()
             targets = list(campaign.targets)
-            instructions = campaign.instructions
-            goal = campaign.goal
+            instructions = _sanitize_campaign_text(campaign.instructions)
+            goal = _sanitize_campaign_text(campaign.goal)
 
         results: dict[str, str] = {}
         futures: list[tuple[str, Any]] = []  # (contact_name, future)
@@ -552,11 +614,13 @@ class CampaignManager:
             return
 
         follow_up_num = target.follow_ups_sent + 1
+        safe_goal = _sanitize_campaign_text(campaign.goal)
+        safe_instructions = _sanitize_campaign_text(campaign.instructions)
         framed = (
-            f"[Campaign follow-up #{follow_up_num} — goal: {campaign.goal}]\n"
+            f"[Campaign follow-up #{follow_up_num} — goal: {safe_goal}]\n"
             f"The contact has not replied to your previous message. "
             f"Send an appropriate follow-up based on the conversation history "
-            f"and the original instructions: {campaign.instructions}"
+            f"and the original instructions: {safe_instructions}"
         )
         if self._executor is not None:
             self._executor.submit(
