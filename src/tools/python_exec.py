@@ -496,14 +496,13 @@ def configure_datascience_modules(enabled: bool) -> None:
     # Add only if enabled AND importable (retry import to handle modules installed after init)
     if enabled:
         for _mod_name in OPTIONAL_MODULES:
-            if _mod_name not in SAFE_MODULES:
-                try:
-                    __import__(_mod_name)
-                    SAFE_MODULES.add(_mod_name)
-                    _AVAILABLE_OPTIONAL[_mod_name] = True
-                except ImportError:
-                    _AVAILABLE_OPTIONAL[_mod_name] = False
-                    pass
+            try:
+                __import__(_mod_name)
+                SAFE_MODULES.add(_mod_name)
+                _AVAILABLE_OPTIONAL[_mod_name] = True
+            except ImportError:
+                _AVAILABLE_OPTIONAL[_mod_name] = False
+                pass
 
     # Refresh TOOL_CONFIG description so the LLM sees the current module state
     TOOL_CONFIG["description"] = _build_description()
@@ -1098,6 +1097,11 @@ def _execute_code_internal(
     try:
         transformed_code = _add_loop_limits(transformed_code)
     except Exception:
+        _logger.warning(
+            "Loop limiter AST transformation failed; rejecting code without "
+            "iteration limits. Subprocess timeout still applies.",
+            exc_info=True,
+        )
         return {
             "success": False,
             "error": "Code contains complex loop structures that could not be safely bounded",
@@ -1239,8 +1243,16 @@ def _worker_process(
     code: str,
     context_data: dict[str, Any],
     result_queue: mp.Queue,  # type: ignore[type-arg]
+    safe_modules: list[str] | None = None,
 ) -> None:
     """Worker process for code execution with timeout."""
+    # Propagate parent-process SAFE_MODULES so optional modules
+    # (e.g. numpy) enabled via configure_datascience_modules are
+    # respected even when multiprocessing uses spawn.
+    if safe_modules is not None:
+        global SAFE_MODULES
+        SAFE_MODULES = set(safe_modules)
+
     try:
         # Set recursion limit for this process
         import sys
@@ -1355,7 +1367,7 @@ def execute_python(
 
     process = mp.Process(
         target=_worker_process,
-        args=(code, context_data, result_queue),
+        args=(code, context_data, result_queue, sorted(SAFE_MODULES)),
     )
 
     try:
@@ -1480,6 +1492,7 @@ __all__ = [
     "clear_context",
     "clear_history",
     "get_available_modules",
+    "configure_datascience_modules",
     "ExecutionRecord",
     "SessionState",
 ]
