@@ -677,7 +677,8 @@ class ReasoningMemoryManager(BaseMemoryManager):
 
     def get_message_count(self) -> int:
         """Return total number of messages stored."""
-        return len(self._messages)
+        with self._mode_lock:
+            return len(self._messages)
 
     def get_stats(self) -> dict[str, Any]:
         """Return reasoning statistics."""

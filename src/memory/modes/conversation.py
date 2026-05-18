@@ -404,16 +404,17 @@ class ConversationMemoryManager(BaseMemoryManager):
         """Serialize conversation state."""
         from src.memory.json_store import _message_to_dict
 
-        base = super().to_dict()
+        with self._mode_lock:
+            base = super().to_dict()
 
-        messages_data = [_message_to_dict(m) for m in self._messages]
+            messages_data = [_message_to_dict(m) for m in self._messages]
 
-        return {
-            **base,
-            "messages": messages_data,
-            "entities": self._entities,
-            "topics": self._topics,
-        }
+            return {
+                **base,
+                "messages": messages_data,
+                "entities": self._entities,
+                "topics": self._topics,
+            }
 
     def _mode_state_dict(self) -> dict[str, Any]:
         """Persist conversation-specific state without messages or hybrid data."""

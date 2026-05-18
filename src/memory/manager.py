@@ -219,7 +219,7 @@ class BaseMemoryManager(ABC):
         self._lazy_emb_warned: bool = False  # One-shot: warning emitted on first failure only
 
         # ── Background slow-path threading ───────────────────────────
-        self._hybrid_lock = threading.Lock()
+        self._hybrid_lock = threading.RLock()
         self._bg_future: Future | None = None
         self._bg_submitted_at: float = 0.0  # monotonic timestamp of last submit
         self._slow_path_failures: int = 0
@@ -426,7 +426,8 @@ class BaseMemoryManager(ABC):
         Used by the TTL checks to defer reset while a BG is producing a fresh
         summary — see ``_check_summary_token_ttl`` for the race this guards.
         """
-        fut = self._bg_future
+        with self._hybrid_lock:
+            fut = self._bg_future
         return fut is not None and not fut.done()
 
     def _check_summary_ttl(self) -> None:
@@ -891,7 +892,8 @@ class BaseMemoryManager(ABC):
 
     def join_background(self, timeout: float = 60.0) -> None:
         """Block until any running background memory job completes."""
-        fut = self._bg_future
+        with self._hybrid_lock:
+            fut = self._bg_future
         if fut is not None and not fut.done():
             try:
                 fut.result(timeout=timeout)
