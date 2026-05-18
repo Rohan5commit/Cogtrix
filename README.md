@@ -473,3 +473,4 @@ uv run pytest tests/ -m live_llm -v --timeout=300                 # live LLM tes
 Copyright 2025-2026 Northland Positronics (FZE). All rights reserved.
 
 This software is released under the **Cogtrix Source-Available License 1.0**. See [LICENSE](LICENSE) for full terms.
+// Fix error sanitizer
