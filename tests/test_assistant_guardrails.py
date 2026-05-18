@@ -253,6 +253,26 @@ class TestInputGuardCustomPatterns:
 
 
 # ---------------------------------------------------------------------------
+# TestInputGuardNoneInput
+# ---------------------------------------------------------------------------
+
+
+class TestInputGuardNoneInput:
+    def test_none_input_returns_unsafe(self):
+        guard = InputGuard({})
+        result = guard.check(None)  # type: ignore[arg-type]
+        assert not result.is_safe
+        assert result.guard_name == "input_validation"
+        assert "none" in result.reason.lower()
+
+    def test_none_input_with_custom_config(self):
+        guard = InputGuard({"max_input_length": 5, "unicode_checks": False})
+        result = guard.check(None)  # type: ignore[arg-type]
+        assert not result.is_safe
+        assert result.guard_name == "input_validation"
+
+
+# ---------------------------------------------------------------------------
 # TestOutputGuardMarkdown
 # ---------------------------------------------------------------------------
 
