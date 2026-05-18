@@ -582,7 +582,7 @@ class TestSanitizeError:
         ):
             result = http_get("http://example.com")
 
-        assert result == "Error: Request failed"
+        assert result == "Error: Operation failed"
         assert "secret internal state" not in result
         assert "RuntimeError" not in result
 
