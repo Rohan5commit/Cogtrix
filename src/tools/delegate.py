@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from src.agent.safety import UserCancelledRun
 from src.logging_config import get_logger, log_delegation
+from src.tools.error_sanitizer import sanitize_error
 
 log = get_logger()
 
@@ -744,7 +745,7 @@ def run_delegate_agent(
         )
     except Exception as exc:
         log.warning("Delegate agent creation/execution failed: %s", exc, exc_info=True)
-        return f"Error: delegate agent failed ({type(exc).__name__}: {exc})"
+        return f"Error: delegate agent failed: {sanitize_error(exc)}"
 
     try:
         # Build user message: context comes from the user (or upstream
@@ -787,9 +788,9 @@ def run_delegate_agent(
     except Exception as exc:
         if "recursion" in type(exc).__name__.lower() or "recursion" in str(exc).lower():
             log.warning("Delegate exceeded step limit: %s", exc, exc_info=True)
-            return f"Error: delegate exceeded step limit ({exc})"
+            return f"Error: delegate exceeded step limit: {sanitize_error(exc)}"
         log.warning("Delegate agent creation/execution failed: %s", exc, exc_info=True)
-        return f"Error: delegate agent failed ({type(exc).__name__}: {exc})"
+        return f"Error: delegate agent failed: {sanitize_error(exc)}"
 
 
 def _execute_single_task(

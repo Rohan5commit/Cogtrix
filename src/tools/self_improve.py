@@ -37,6 +37,7 @@ else:
         Field = lambda *a, **kw: None  # type: ignore[assignment]  # noqa: E731
 
 from src.providers import create_chat_model_from_configs
+from src.tools.error_sanitizer import sanitize_error
 
 if TYPE_CHECKING:
     from src.config import Config
@@ -356,7 +357,7 @@ def self_improve(
     try:
         llm = create_chat_model_from_configs(*_config.resolve_llm_config())
     except Exception as exc:
-        return f"Error: failed to create LLM — {exc}"
+        return f"Error: failed to create LLM: {sanitize_error(exc)}"
 
     fixed: list[_Finding] = []
     reverted: list[_Finding] = []

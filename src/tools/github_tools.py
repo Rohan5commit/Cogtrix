@@ -25,6 +25,8 @@ import subprocess
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from src.tools.error_sanitizer import sanitize_error, sanitize_file_error
+
 if TYPE_CHECKING:
     from pydantic import BaseModel, Field
 else:
@@ -117,7 +119,7 @@ class GhCreateIssueInput(BaseModel):
     repo: str = Field(
         default="",
         description=(
-            "Repository in 'owner/repo' format. " "Uses the configured default_repo when empty."
+            "Repository in 'owner/repo' format. Uses the configured default_repo when empty."
         ),
     )
     labels: str = Field(
@@ -132,7 +134,7 @@ class GhCommentIssueInput(BaseModel):
     repo: str = Field(
         default="",
         description=(
-            "Repository in 'owner/repo' format. " "Uses the configured default_repo when empty."
+            "Repository in 'owner/repo' format. Uses the configured default_repo when empty."
         ),
     )
 
@@ -141,7 +143,7 @@ class GhListPrsInput(BaseModel):
     repo: str = Field(
         default="",
         description=(
-            "Repository in 'owner/repo' format. " "Uses the configured default_repo when empty."
+            "Repository in 'owner/repo' format. Uses the configured default_repo when empty."
         ),
     )
     state: str = Field(
@@ -159,7 +161,7 @@ class GhGetFileInput(BaseModel):
     repo: str = Field(
         default="",
         description=(
-            "Repository in 'owner/repo' format. " "Uses the configured default_repo when empty."
+            "Repository in 'owner/repo' format. Uses the configured default_repo when empty."
         ),
     )
     ref: str = Field(
@@ -198,7 +200,7 @@ def gh_create_issue(title: str, body: str = "", repo: str = "", labels: str = ""
 
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        return f"gh error: {result.stderr.strip()}"
+        return "Error: GitHub command failed"
 
     try:
         data = json.loads(result.stdout)
@@ -206,7 +208,7 @@ def gh_create_issue(title: str, body: str = "", repo: str = "", labels: str = ""
         url = data["url"]
         return f"Issue created: #{number} — {title}\n{url}"
     except (json.JSONDecodeError, KeyError) as exc:
-        return f"Error parsing gh output: {exc}\n{result.stdout}"
+        return f"Error parsing GitHub response: {sanitize_error(exc)}"
 
 
 def gh_comment_issue(issue_number: int, body: str, repo: str = "") -> str:
@@ -229,7 +231,7 @@ def gh_comment_issue(issue_number: int, body: str, repo: str = "") -> str:
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        return f"gh error: {result.stderr.strip()}"
+        return "Error: GitHub command failed"
 
     return f"Comment added to #{issue_number}"
 
@@ -260,12 +262,12 @@ def gh_list_prs(repo: str = "", state: str = "open", limit: int = 10) -> str:
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        return f"gh error: {result.stderr.strip()}"
+        return "Error: GitHub command failed"
 
     try:
         prs = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        return f"Error parsing gh output: {exc}"
+        return f"Error parsing GitHub response: {sanitize_error(exc)}"
 
     if not prs:
         return "No pull requests found."
@@ -304,12 +306,12 @@ def gh_get_file(path: str, repo: str = "", ref: str = "") -> str:
         stderr = result.stderr.strip()
         if "404" in stderr or "not found" in stderr.lower():
             return f"Error: file not found: {path}"
-        return f"gh error: {stderr}"
+        return "Error: GitHub command failed"
 
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        return f"Error parsing gh output: {exc}"
+        return f"Error parsing GitHub response: {sanitize_error(exc)}"
 
     if data.get("type") != "file":
         return f"Error: {path!r} is not a file"
@@ -326,7 +328,7 @@ def gh_get_file(path: str, repo: str = "", ref: str = "") -> str:
             except UnicodeDecodeError:
                 content_str = repr(content_bytes)
         except Exception as exc:
-            return f"Error decoding file content: {exc}"
+            return f"Error decoding file content: {sanitize_file_error(exc)}"
     else:
         content_str = content_raw
 
